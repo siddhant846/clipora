@@ -30,8 +30,13 @@ def _build_format_selector(quality: str, ext: str) -> str:
         return "bestvideo[ext=webm]+bestaudio[ext=webm]/bestvideo+bestaudio/best"
 
     if height:
-        return f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio/best[height<={height}]/best"
-    return "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+        return (
+            f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/"
+            f"best[height<={height}][ext=mp4]/"
+            f"bestvideo[height<={height}]+bestaudio/"
+            f"best[height<={height}]/best"
+        )
+    return "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best"
 
 
 async def _run_ytdlp_with_progress(
@@ -98,9 +103,7 @@ async def process_video_download(
         "--newline",
         "--no-warnings",
         "--concurrent-fragments",
-        "8",
-        "--http-chunk-size",
-        "10M",
+        "4",
         "--extractor-args",
         "youtube:player_client=android_vr,tv,web",
         "--max-filesize",
@@ -189,7 +192,7 @@ async def process_video_trim(
             "--newline",
             "--no-warnings",
             "--concurrent-fragments",
-            "8",
+            "4",
             "--extractor-args",
             "youtube:player_client=android_vr,tv,web",
             "--download-sections",
@@ -228,9 +231,7 @@ async def process_video_trim(
             "--newline",
             "--no-warnings",
             "--concurrent-fragments",
-            "8",
-            "--http-chunk-size",
-            "10M",
+            "4",
             "--extractor-args",
             "youtube:player_client=android_vr,tv,web",
             "--max-filesize",
