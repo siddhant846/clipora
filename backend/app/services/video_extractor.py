@@ -18,6 +18,11 @@ _ANALYZE_CACHE_TTL = 600.0
 
 def _friendly_ytdlp_error(stderr: str, platform_name: str) -> str:
     lower = (stderr or "").lower()
+    if "not a bot" in lower or "confirm you" in lower:
+        return (
+            f"{platform_name} is requesting bot verification from this cloud server IP. "
+            "Please try another video or run Clipora locally for unrestricted access."
+        )
     if "private" in lower or "sign in" in lower or "login" in lower or "cookies" in lower or "authentication" in lower:
         return (
             f"This {platform_name} video appears to be private or requires authentication. "
@@ -137,6 +142,11 @@ async def analyze_video_url(raw_url: str) -> AnalyzeResponse:
             "skip_download": True,
             "socket_timeout": 15,
             "extract_flat": False,
+            "extractor_args": {
+                "youtube": {
+                    "player_client": ["android_vr", "tv", "web"],
+                }
+            },
         }
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)

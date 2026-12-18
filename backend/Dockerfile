@@ -5,9 +5,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=7860 \
     HF_HOME=/tmp/hf_cache
 
-# Install FFmpeg and minimal runtime libs for OpenCV
+# Install FFmpeg, Node.js (for yt-dlp JS challenge), and minimal runtime libs for OpenCV
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    nodejs \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
