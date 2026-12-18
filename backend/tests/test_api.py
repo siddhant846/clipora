@@ -121,15 +121,30 @@ def test_settings_download_path(tmp_path):
     bad = client.post("/api/settings", json={"download_path": "C:\\Windows"})
     assert bad.status_code == 400
 
-    # Valid temp folder should succeed, then reset to None
-    good_dir = tmp_path / "clipora_saves"
-    ok = client.post("/api/settings", json={"download_path": str(good_dir)})
+    # Valid multiple folders should succeed
+    dir1 = tmp_path / "clipora_videos"
+    dir2 = tmp_path / "clipora_shorts"
+    ok = client.post(
+        "/api/settings",
+        json={
+            "download_paths": [str(dir1), str(dir2)],
+            "active_download_path": str(dir2),
+        },
+    )
     assert ok.status_code == 200
-    assert good_dir.exists()
+    data = ok.json()
+    assert dir1.exists() and dir2.exists()
+    assert len(data["download_paths"]) == 2
+    assert data["active_download_path"] == str(dir2)
 
-    reset = client.post("/api/settings", json={"download_path": ""})
+    # Reset to browser default and clear list
+    reset = client.post(
+        "/api/settings",
+        json={"download_paths": [], "active_download_path": None},
+    )
     assert reset.status_code == 200
     assert reset.json()["download_path"] is None
+    assert reset.json()["download_paths"] == []
 
 
 def test_ai_captions_and_vertical_short_render(tmp_path):

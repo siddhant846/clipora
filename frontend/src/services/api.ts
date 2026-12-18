@@ -169,20 +169,28 @@ export async function downloadThumbnailFile(url: string, thumbnailUrl?: string |
   URL.revokeObjectURL(objectUrl);
 }
 
-export async function getDownloadSettings(): Promise<{ download_path: string | null }> {
-  const res = await fetch(`${API_BASE}/settings`);
-  return handleResponse<{ download_path: string | null }>(res);
+export interface DownloadSettingsResponse {
+  download_path: string | null;
+  download_paths: string[];
+  active_download_path: string | null;
+  message?: string;
 }
 
-export async function saveDownloadSettings(
-  download_path: string | null
-): Promise<{ download_path: string | null; message: string }> {
+export async function getDownloadSettings(): Promise<DownloadSettingsResponse> {
+  const res = await fetch(`${API_BASE}/settings`);
+  return handleResponse<DownloadSettingsResponse>(res);
+}
+
+export async function saveDownloadSettings(payload: {
+  download_paths: string[];
+  active_download_path: string | null;
+}): Promise<DownloadSettingsResponse> {
   const res = await fetch(`${API_BASE}/settings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ download_path }),
+    body: JSON.stringify(payload),
   });
-  return handleResponse<{ download_path: string | null; message: string }>(res);
+  return handleResponse<DownloadSettingsResponse>(res);
 }
 
 export interface AIClipWord {
