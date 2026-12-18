@@ -3,6 +3,10 @@ import type {
   JobStatusResponse,
   PlatformInfo,
 } from '../types/media';
+import {
+  getActiveBrowserFolder,
+  saveBlobToActiveBrowserFolder,
+} from '../utils/localFolder';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || '/api';
 
@@ -133,13 +137,35 @@ export async function pollJobUntilDone(
   }
 }
 
-export function triggerFileDownload(downloadUrl: string, filename?: string | null): void {
+export async function triggerFileDownload(
+  downloadUrl: string,
+  filename?: string | null
+): Promise<string | null> {
+  const resolved = resolveApiUrl(downloadUrl);
+  const targetName = filename || 'clipora_media.mp4';
+
+  // If user selected a local PC folder via File System Access API, write directly there
+  try {
+    const activeFolder = await getActiveBrowserFolder();
+    if (activeFolder) {
+      const res = await fetch(resolved);
+      if (res.ok) {
+        const blob = await res.blob();
+        const savedRel = await saveBlobToActiveBrowserFolder(blob, targetName);
+        if (savedRel) return savedRel;
+      }
+    }
+  } catch {
+    // Fall back to standard browser download if permission or write fails
+  }
+
   const link = document.createElement('a');
-  link.href = resolveApiUrl(downloadUrl);
+  link.href = resolved;
   if (filename) link.download = filename;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  return null;
 }
 
 export async function downloadThumbnailFile(url: string, thumbnailUrl?: string | null): Promise<void> {

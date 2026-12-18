@@ -46,6 +46,12 @@ def _validate_single_path(raw_path: str) -> str:
             detail="Folder path cannot be empty.",
         )
 
+    if os.name != "nt" and (len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha()):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cloud backend cannot access Windows paths directly. Click 'Browse Folder (This PC)' in Settings to save directly to your computer.",
+        )
+
     try:
         target = Path(cleaned).expanduser().resolve()
     except Exception:

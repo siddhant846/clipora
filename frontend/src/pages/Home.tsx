@@ -6,6 +6,7 @@ import type {
   ToastMessage,
 } from '../types/media';
 import { analyzeVideo, getDownloadSettings } from '../services/api';
+import { getActiveBrowserFolderId } from '../utils/localFolder';
 import { Navbar } from '../components/Navbar';
 import { Hero } from '../components/Hero';
 import { VideoPreview } from '../components/VideoPreview';
@@ -52,8 +53,16 @@ export function Home() {
   const trimmerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    const browserId = getActiveBrowserFolderId();
+    if (browserId) {
+      setCustomDownloadPath(browserId);
+    }
     getDownloadSettings()
-      .then((res) => setCustomDownloadPath(res.download_path))
+      .then((res) => {
+        if (!browserId && res.download_path) {
+          setCustomDownloadPath(res.download_path);
+        }
+      })
       .catch(() => {});
   }, []);
 

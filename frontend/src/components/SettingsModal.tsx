@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   FolderOpen,
+  FolderPlus,
   Globe,
   Loader2,
   Plus,
@@ -10,6 +11,15 @@ import {
   X,
 } from 'lucide-react';
 import { getDownloadSettings, saveDownloadSettings } from '../services/api';
+import {
+  type SavedBrowserFolder,
+  getActiveBrowserFolderId,
+  isDirectoryPickerSupported,
+  listBrowserFolders,
+  pickAndSaveBrowserFolder,
+  removeBrowserFolder,
+  setActiveBrowserFolderId,
+} from '../utils/localFolder';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -27,28 +37,40 @@ export function SettingsModal({
   const [newPath, setNewPath] = useState('');
   const [savedPaths, setSavedPaths] = useState<string[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
+
+  const [browserFolders, setBrowserFolders] = useState<SavedBrowserFolder[]>([]);
+  const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const refreshBrowserFolders = async () => {
+    try {
+      const list = await listBrowserFolders();
+      setBrowserFolders(list);
+      setActiveBrowserId(getActiveBrowserFolderId());
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     if (!isOpen) return;
     setLoading(true);
-    getDownloadSettings()
-      .then((res) => {
-        setSavedPaths(res.download_paths || []);
-        setActivePath(res.active_download_path || res.download_path || null);
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false));
+    Promise.all([
+      getDownloadSettings()
+        .then((res) => {
+          setSavedPaths(res.download_paths || []);
+          setActivePath(res.active_download_path || res.download_path || null);
+        })
+        .catch(() => {}),
+      refreshBrowserFolders(),
+    ]).finally(() => setLoading(false));
   }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const persist = async (
-    nextPaths: string[],
-    nextActive: string | null,
-    closeAfter = false
-  ) => {
+  const persistServer = async (nextPaths: string[], nextActive: string | null) => {
     setSaving(true);
     try {
       const res = await saveDownloadSettings({
@@ -57,9 +79,12 @@ export function SettingsModal({
       });
       setSavedPaths(res.download_paths);
       setActivePath(res.active_download_path);
-      onPathUpdated(res.active_download_path);
+      if (res.active_download_path) {
+        setActiveBrowserFolderId(null);
+        setActiveBrowserId(null);
+      }
+      onPathUpdated(res.active_download_path || activeBrowserId);
       if (res.message) onNotify('success', res.message);
-      if (closeAfter) onClose();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Failed to update download paths.');
     } finally {
@@ -67,19 +92,49 @@ export function SettingsModal({
     }
   };
 
-  const handleAddPath = async () => {
+  const handleBrowsePcFolder = async () => {
+    try {
+      const folder = await pickAndSaveBrowserFolder();
+      if (folder) {
+        await refreshBrowserFolders();
+        setActivePath(null);
+        onPathUpdated(folder.name);
+        onNotify('success', `Downloads will save directly to "${folder.name}" on your PC.`);
+      }
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return;
+      onNotify('error', err instanceof Error ? err.message : 'Could not access folder.');
+    }
+  };
+
+  const handleSelectBrowserFolder = (folder: SavedBrowserFolder) => {
+    setActiveBrowserFolderId(folder.id);
+    setActiveBrowserId(folder.id);
+    setActivePath(null);
+    onPathUpdated(folder.name);
+    onNotify('success', `Active save folder: "${folder.name}"`);
+  };
+
+  const handleDeleteBrowserFolder = async (id: string) => {
+    await removeBrowserFolder(id);
+    await refreshBrowserFolders();
+    onPathUpdated(getActiveBrowserFolderId() || activePath);
+  };
+
+  const handleAddServerPath = async () => {
     const trimmed = newPath.trim();
     if (!trimmed) return;
-    const next = [...savedPaths, trimmed];
-    await persist(next, trimmed, false);
+    await persistServer([...savedPaths, trimmed], trimmed);
     setNewPath('');
   };
 
-  const handleRemovePath = async (target: string) => {
+  const handleRemoveServerPath = async (target: string) => {
     const nextPaths = savedPaths.filter((p) => p !== target);
     const nextActive = activePath === target ? null : activePath;
-    await persist(nextPaths, nextActive, false);
+    await persistServer(nextPaths, nextActive);
   };
+
+  const isDefaultActive = activePath === null && activeBrowserId === null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
@@ -90,7 +145,7 @@ export function SettingsModal({
             <div>
               <h3 className="font-display text-lg font-bold text-white">Download Path Settings</h3>
               <p className="text-xs text-[#A0A7B5]">
-                Add multiple folders and switch where Clipora saves your downloaded files.
+                Pick local folders on your computer or manage saved paths.
               </p>
             </div>
           </div>
@@ -99,7 +154,19 @@ export function SettingsModal({
           </button>
         </div>
 
-        {/* Add new path */}
+        {/* Browse PC Folder (Works on Firebase Hosting & Localhost!) */}
+        {isDirectoryPickerSupported() && (
+          <button
+            type="button"
+            onClick={handleBrowsePcFolder}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#7657FF] to-[#26D9C3] px-4 py-3 text-sm font-bold text-white shadow-lg hover:opacity-95 transition-opacity"
+          >
+            <FolderPlus className="h-4 w-4" />
+            <span>Browse &amp; Add Folder on This PC</span>
+          </button>
+        )}
+
+        {/* Manual path input (for local backend) */}
         <div className="flex gap-2">
           <div className="flex flex-1 items-center gap-2 rounded-xl border border-[#262C38] bg-[#11151D] px-3 py-2.5 focus-within:border-[#7657FF]">
             <FolderOpen className="h-4 w-4 shrink-0 text-[#7657FF]" />
@@ -108,16 +175,16 @@ export function SettingsModal({
               value={newPath}
               disabled={loading || saving}
               onChange={(e) => setNewPath(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleAddPath()}
-              placeholder="e.g. C:\Users\YourName\Videos\Clipora"
-              className="w-full bg-transparent text-sm text-white placeholder-[#A0A7B5]/50 focus:outline-none"
+              onKeyDown={(e) => e.key === 'Enter' && handleAddServerPath()}
+              placeholder="Or enter local server path (when running locally)"
+              className="w-full bg-transparent text-xs sm:text-sm text-white placeholder-[#A0A7B5]/50 focus:outline-none"
             />
           </div>
           <button
             type="button"
             disabled={loading || saving || !newPath.trim()}
-            onClick={handleAddPath}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#7657FF] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#6747f5] disabled:opacity-50"
+            onClick={handleAddServerPath}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#262C38] bg-[#11151D] px-4 py-2.5 text-sm font-semibold text-white hover:border-[#7657FF] disabled:opacity-50"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
             <span>Add</span>
@@ -129,9 +196,14 @@ export function SettingsModal({
           <button
             type="button"
             disabled={saving}
-            onClick={() => persist(savedPaths, null, false)}
+            onClick={() => {
+              setActiveBrowserFolderId(null);
+              setActiveBrowserId(null);
+              persistServer(savedPaths, null);
+              onPathUpdated(null);
+            }}
             className={`w-full flex items-center justify-between gap-3 rounded-xl border p-3 text-left transition-colors ${
-              activePath === null
+              isDefaultActive
                 ? 'border-[#26D9C3] bg-[#26D9C3]/10'
                 : 'border-[#262C38] bg-[#11151D] hover:border-[#363E4F]'
             }`}
@@ -145,7 +217,7 @@ export function SettingsModal({
                 </p>
               </div>
             </div>
-            {activePath === null && (
+            {isDefaultActive && (
               <span className="inline-flex items-center gap-1 rounded-md bg-[#26D9C3]/20 px-2 py-0.5 text-[11px] font-semibold text-[#26D9C3]">
                 <CheckCircle2 className="h-3 w-3" />
                 Active
@@ -153,12 +225,55 @@ export function SettingsModal({
             )}
           </button>
 
+          {browserFolders.map((folder) => {
+            const isActive = activeBrowserId === folder.id;
+            return (
+              <div
+                key={folder.id}
+                onClick={() => handleSelectBrowserFolder(folder)}
+                className={`cursor-pointer flex items-center justify-between gap-3 rounded-xl border p-3 transition-colors ${
+                  isActive
+                    ? 'border-[#26D9C3] bg-[#26D9C3]/10'
+                    : 'border-[#262C38] bg-[#11151D] hover:border-[#363E4F]'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <FolderOpen className="h-4 w-4 shrink-0 text-[#26D9C3]" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-white truncate">{folder.name}</p>
+                    <p className="text-[11px] text-[#A0A7B5]">PC Folder (Direct Browser Save)</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {isActive && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-[#26D9C3]/20 px-2 py-0.5 text-[11px] font-semibold text-[#26D9C3]">
+                      <CheckCircle2 className="h-3 w-3" />
+                      Active
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteBrowserFolder(folder.id);
+                    }}
+                    className="rounded-lg p-1.5 text-[#A0A7B5] hover:bg-[#171C26] hover:text-[#EF4444]"
+                    title="Remove folder"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+
           {savedPaths.map((p) => {
-            const isActive = activePath === p;
+            const isActive = activePath === p && activeBrowserId === null;
             return (
               <div
                 key={p}
-                onClick={() => !saving && persist(savedPaths, p, false)}
+                onClick={() => !saving && persistServer(savedPaths, p)}
                 className={`cursor-pointer flex items-center justify-between gap-3 rounded-xl border p-3 transition-colors ${
                   isActive
                     ? 'border-[#7657FF] bg-[#7657FF]/10'
@@ -184,11 +299,10 @@ export function SettingsModal({
                     disabled={saving}
                     onClick={(e) => {
                       e.stopPropagation();
-                      handleRemovePath(p);
+                      handleRemoveServerPath(p);
                     }}
                     className="rounded-lg p-1.5 text-[#A0A7B5] hover:bg-[#171C26] hover:text-[#EF4444]"
                     title="Remove path"
-                    aria-label={`Remove ${p}`}
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
