@@ -22,7 +22,7 @@ async def start_video_download(payload: DownloadRequest, request: Request) -> Jo
     job = download_manager.create_job("Queued video download...")
     download_manager.launch(
         job,
-        process_video_download(job, url, payload.quality, payload.format),
+        process_video_download(job, url, payload.quality, payload.format, payload.title),
     )
     return JobCreatedResponse(
         job_id=job.job_id,

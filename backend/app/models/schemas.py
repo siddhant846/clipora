@@ -65,6 +65,7 @@ class DownloadRequest(BaseModel):
     url: str = Field(..., min_length=5, max_length=2048)
     quality: str = Field(default="best")
     format: Literal["mp4", "webm"] = "mp4"
+    title: Optional[str] = None
 
 
 class TrimRequest(BaseModel):
@@ -76,12 +77,14 @@ class TrimRequest(BaseModel):
         default=True,
         description="Re-encode for frame-accurate trimming when true; keyframe stream-copy when false.",
     )
+    title: Optional[str] = None
 
 
 class AudioRequest(BaseModel):
     url: str = Field(..., min_length=5, max_length=2048)
     format: Literal["mp3", "wav"] = "mp3"
     bitrate: Literal["128", "192", "320"] = "192"
+    title: Optional[str] = None
 
 
 class ThumbnailRequest(BaseModel):

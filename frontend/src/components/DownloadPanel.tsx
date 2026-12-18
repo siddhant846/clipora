@@ -81,7 +81,8 @@ export function DownloadPanel({
       const { job_id } = await startVideoDownload(
         analysis.url,
         selectedQuality,
-        selectedFormat
+        selectedFormat,
+        analysis.title
       );
       const done = await pollJobUntilDone(job_id, setActiveJob);
       if (done.download_url) {
@@ -125,7 +126,12 @@ export function DownloadPanel({
     });
 
     try {
-      const { job_id } = await startAudioDownload(analysis.url, audioFormat, audioBitrate);
+      const { job_id } = await startAudioDownload(
+        analysis.url,
+        audioFormat,
+        audioBitrate,
+        analysis.title
+      );
       const done = await pollJobUntilDone(job_id, setActiveJob);
       if (done.download_url) {
         setActiveJob({ ...done, message: 'Saving audio to your device...' });

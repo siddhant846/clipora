@@ -81,7 +81,7 @@ export function BatchQueueModal({
           message: 'Starting download...',
         });
 
-        const { job_id } = await startVideoDownload(item.url, item.quality, item.format);
+        const { job_id } = await startVideoDownload(item.url, item.quality, item.format, meta.title);
         const done = await pollJobUntilDone(job_id, (st) => {
           updateItem(item.id, {
             status: st.status,

@@ -122,10 +122,26 @@ export async function saveBlobToActiveBrowserFolder(
   }
 
   const safeName = filename.replace(/[<>:"/\\|?*]+/g, '_') || 'clipora_download.mp4';
-  const fileHandle = await folder.handle.getFileHandle(safeName, { create: true });
+  const dotIdx = safeName.lastIndexOf('.');
+  const stem = dotIdx > 0 ? safeName.slice(0, dotIdx) : safeName;
+  const ext = dotIdx > 0 ? safeName.slice(dotIdx) : '';
+
+  let finalName = safeName;
+  let counter = 1;
+  while (counter < 100) {
+    try {
+      await folder.handle.getFileHandle(finalName, { create: false });
+      finalName = `${stem}_${counter}${ext}`;
+      counter += 1;
+    } catch {
+      break;
+    }
+  }
+
+  const fileHandle = await folder.handle.getFileHandle(finalName, { create: true });
   const writable = await fileHandle.createWritable();
   await writable.write(blob);
   await writable.close();
-  return `${folder.name}/${safeName}`;
+  return `${folder.name}/${finalName}`;
 }
 

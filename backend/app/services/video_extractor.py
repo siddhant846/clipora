@@ -16,6 +16,13 @@ _ANALYZE_CACHE: Dict[str, Tuple[float, AnalyzeResponse]] = {}
 _ANALYZE_CACHE_TTL = 600.0
 
 
+def get_cached_title(url: str) -> Optional[str]:
+    cached = _ANALYZE_CACHE.get(url)
+    if cached:
+        return cached[1].title
+    return None
+
+
 def _friendly_ytdlp_error(stderr: str, platform_name: str) -> str:
     lower = (stderr or "").lower()
     if "not a bot" in lower or "confirm you" in lower:

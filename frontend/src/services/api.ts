@@ -60,12 +60,13 @@ export async function fetchPlatforms(): Promise<PlatformInfo[]> {
 export async function startVideoDownload(
   url: string,
   quality: string,
-  format: 'mp4' | 'webm'
+  format: 'mp4' | 'webm',
+  title?: string
 ): Promise<{ job_id: string }> {
   const res = await fetch(`${API_BASE}/download`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, quality, format }),
+    body: JSON.stringify({ url, quality, format, title }),
   });
   return handleResponse<{ job_id: string }>(res);
 }
@@ -75,12 +76,13 @@ export async function startTrimDownload(
   start_time: number,
   end_time: number,
   quality: string,
-  precise: boolean
+  precise: boolean,
+  title?: string
 ): Promise<{ job_id: string }> {
   const res = await fetch(`${API_BASE}/trim`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, start_time, end_time, quality, precise }),
+    body: JSON.stringify({ url, start_time, end_time, quality, precise, title }),
   });
   return handleResponse<{ job_id: string }>(res);
 }
@@ -88,12 +90,13 @@ export async function startTrimDownload(
 export async function startAudioDownload(
   url: string,
   format: 'mp3' | 'wav',
-  bitrate: '128' | '192' | '320'
+  bitrate: '128' | '192' | '320',
+  title?: string
 ): Promise<{ job_id: string }> {
   const res = await fetch(`${API_BASE}/audio`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, format, bitrate }),
+    body: JSON.stringify({ url, format, bitrate, title }),
   });
   return handleResponse<{ job_id: string }>(res);
 }

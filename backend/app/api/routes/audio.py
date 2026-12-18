@@ -21,7 +21,7 @@ async def start_audio_extraction(payload: AudioRequest, request: Request) -> Job
     job = download_manager.create_job("Queued audio extraction...")
     download_manager.launch(
         job,
-        process_audio_extraction(job, url, payload.format, payload.bitrate),
+        process_audio_extraction(job, url, payload.format, payload.bitrate, payload.title),
     )
     return JobCreatedResponse(
         job_id=job.job_id,

@@ -5,7 +5,9 @@ import sys
 from app.config import settings
 from app.services.download_manager import JobRecord, download_manager
 from app.services.platform_detector import detect_platform
+from app.services.video_extractor import get_cached_title
 from app.services.video_processor import _find_output_file, _run_ytdlp_with_progress
+from app.utils.security import sanitize_filename
 
 
 async def process_audio_extraction(
@@ -13,6 +15,7 @@ async def process_audio_extraction(
     url: str,
     audio_format: str,
     bitrate: str,
+    title: str | None = None,
 ) -> None:
     adapter = detect_platform(url)
     job.status = "downloading"
@@ -46,10 +49,11 @@ async def process_audio_extraction(
     if not out_file or not out_file.exists():
         raise RuntimeError("Audio extraction finished but no output file was produced.")
 
+    resolved_title = (title or "").strip() or get_cached_title(url) or "clipora_audio"
     download_manager.finalize_job(
         job,
         out_file,
-        f"clipora_audio.{audio_format}",
+        f"{sanitize_filename(resolved_title)}.{audio_format}",
         "Audio ready to download",
     )
 

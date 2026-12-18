@@ -9,7 +9,7 @@ from typing import Optional
 from app.config import settings
 from app.services.download_manager import JobRecord, download_manager
 from app.services.platform_detector import detect_platform
-from app.services.video_extractor import _friendly_ytdlp_error
+from app.services.video_extractor import _friendly_ytdlp_error, get_cached_title
 from app.utils.security import sanitize_filename
 from app.utils.subproc import run_command_capture, run_command_stream_lines
 from app.utils.time_utils import format_hhmmss
@@ -86,6 +86,7 @@ async def process_video_download(
     url: str,
     quality: str,
     ext: str,
+    title: Optional[str] = None,
 ) -> None:
     adapter = detect_platform(url)
     job.status = "downloading"
@@ -131,10 +132,11 @@ async def process_video_download(
         out_file.unlink(missing_ok=True)
         raise RuntimeError(f"Output file exceeds the {settings.MAX_FILE_SIZE_MB} MB limit.")
 
+    resolved_title = (title or "").strip() or get_cached_title(url) or f"clipora_{quality}"
     download_manager.finalize_job(
         job,
         out_file,
-        f"{sanitize_filename(f'clipora_{quality}')}{out_file.suffix}",
+        f"{sanitize_filename(resolved_title)}{out_file.suffix}",
         "Ready to download",
     )
 
@@ -168,6 +170,7 @@ async def process_video_trim(
     end_time: float,
     quality: str,
     precise: bool,
+    title: Optional[str] = None,
 ) -> None:
     adapter = detect_platform(url)
     job.status = "downloading"
@@ -315,10 +318,11 @@ async def process_video_trim(
         err = stderr.decode("utf-8", errors="ignore")
         raise RuntimeError(f"FFmpeg failed while trimming video: {err[-240:]}")
 
+    resolved_title = (title or "").strip() or get_cached_title(url) or "clipora_trim"
     download_manager.finalize_job(
         job,
         final_file,
-        f"clipora_trim_{int(start_time)}s_{int(end_time)}s.mp4",
+        f"{sanitize_filename(resolved_title)}_{int(start_time)}s-{int(end_time)}s.mp4",
         "Trimmed clip ready",
     )
 

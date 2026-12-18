@@ -36,6 +36,7 @@ async def start_video_trim(payload: TrimRequest, request: Request) -> JobCreated
             payload.end_time,
             payload.quality,
             payload.precise,
+            payload.title,
         ),
     )
     return JobCreatedResponse(

@@ -201,7 +201,8 @@ export function VideoTrimmer({
         effectiveStart,
         effectiveEnd,
         quality,
-        preciseMode
+        preciseMode,
+        analysis.title
       );
       const done = await pollJobUntilDone(job_id, setTrimJob);
       if (done.download_url) {
