@@ -23,6 +23,11 @@ def _friendly_ytdlp_error(stderr: str, platform_name: str) -> str:
             f"{platform_name} is requesting bot verification from this cloud server IP. "
             "Please try another video or run Clipora locally for unrestricted access."
         )
+    if "unsupported url: https://www.pinterest.com" in lower or "unsupported url: http://www.pinterest.com" in lower:
+        return (
+            "This pin.it short link expired or redirected to the Pinterest homepage. "
+            "Please open the Pin directly and copy the full pinterest.com/pin/... URL."
+        )
     if "private" in lower or "sign in" in lower or "login" in lower or "cookies" in lower or "authentication" in lower:
         return (
             f"This {platform_name} video appears to be private or requires authentication. "
@@ -38,7 +43,15 @@ def _friendly_ytdlp_error(stderr: str, platform_name: str) -> str:
         return "This video is unavailable or has been removed."
     if "429" in lower or "too many requests" in lower or "rate limit" in lower:
         return f"{platform_name} is temporarily rate-limiting requests. Please try again later."
-    return f"Unable to extract video metadata from {platform_name}. Please verify the link is a public video."
+
+    # Surface the concise yt-dlp ERROR line if present
+    for line in reversed((stderr or "").splitlines()):
+        if "error:" in line.lower():
+            clean = line.split("ERROR:", 1)[-1].strip()
+            if clean:
+                return f"{platform_name} error: {clean[:180]}"
+
+    return f"Unable to extract video from {platform_name}. Please verify the link is a public video."
 
 
 def _pick_preview_url(formats: List[Dict[str, Any]]) -> Optional[str]:
