@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import sys
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
 
@@ -11,7 +10,10 @@ from app.config import settings
 from app.models.schemas import AnalyzeResponse, QualityOption
 from app.services.platform_detector import detect_platform
 from app.utils.security import validate_url
-from app.utils.subproc import run_command_capture
+
+# In-memory TTL cache for analyzed video metadata (10 minutes)
+_ANALYZE_CACHE: Dict[str, Tuple[float, AnalyzeResponse]] = {}
+_ANALYZE_CACHE_TTL = 600.0
 
 
 def _friendly_ytdlp_error(stderr: str, platform_name: str) -> str:
@@ -121,48 +123,44 @@ async def analyze_video_url(raw_url: str) -> AnalyzeResponse:
     adapter = detect_platform(url)
     adapter.ensure_supported()
 
-    cmd = [
-        sys.executable,
-        "-m",
-        "yt_dlp",
-        "--dump-json",
-        "--no-playlist",
-        "--no-warnings",
-        "--skip-download",
-        *adapter.yt_dlp_extra_args(),
-        url,
-    ]
+    cached = _ANALYZE_CACHE.get(url)
+    if cached and (time.monotonic() - cached[0]) < _ANALYZE_CACHE_TTL:
+        return cached[1]
+
+    def _extract_in_process() -> Dict[str, Any]:
+        import yt_dlp
+
+        ydl_opts: Dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "skip_download": True,
+            "socket_timeout": 15,
+            "extract_flat": False,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if info and "entries" in info and info["entries"]:
+                info = next((e for e in info["entries"] if e), info)
+            return info or {}
 
     try:
-        returncode, stdout, stderr = await run_command_capture(cmd, timeout=45)
+        info = await asyncio.wait_for(asyncio.to_thread(_extract_in_process), timeout=40)
     except asyncio.TimeoutError:
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="Timed out while analyzing the video URL. Please try again.",
         )
-
-    if returncode != 0:
-        err_text = stderr.decode("utf-8", errors="ignore")
+    except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=_friendly_ytdlp_error(err_text, adapter.name),
+            detail=_friendly_ytdlp_error(str(exc), adapter.name),
         )
 
-    raw_json = stdout.decode("utf-8", errors="ignore").strip()
-    if not raw_json:
+    if not info:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="No video metadata returned for this URL.",
-        )
-
-    # yt-dlp may output multiple JSON lines for playlists; take the first
-    first_line = raw_json.splitlines()[0]
-    try:
-        info = json.loads(first_line)
-    except json.JSONDecodeError:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Failed to parse video metadata.",
         )
 
     duration = info.get("duration")
@@ -199,7 +197,7 @@ async def analyze_video_url(raw_url: str) -> AnalyzeResponse:
     if not estimated_size and qualities:
         estimated_size = qualities[-1].filesize
 
-    return AnalyzeResponse(
+    response = AnalyzeResponse(
         url=url,
         platform=adapter.id,
         platform_name=adapter.name,
@@ -216,4 +214,8 @@ async def analyze_video_url(raw_url: str) -> AnalyzeResponse:
         estimated_filesize=estimated_size,
         warnings=warnings,
     )
+    if len(_ANALYZE_CACHE) > 100:
+        _ANALYZE_CACHE.clear()
+    _ANALYZE_CACHE[url] = (time.monotonic(), response)
+    return response
 

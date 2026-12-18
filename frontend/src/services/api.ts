@@ -133,7 +133,7 @@ export async function pollJobUntilDone(
     if (status.status === 'failed') {
       throw new Error(status.error || status.message || 'Processing failed.');
     }
-    await new Promise((resolve) => setTimeout(resolve, 900));
+    await new Promise((resolve) => setTimeout(resolve, 450));
   }
 }
 

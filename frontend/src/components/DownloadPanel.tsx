@@ -85,8 +85,18 @@ export function DownloadPanel({
       );
       const done = await pollJobUntilDone(job_id, setActiveJob);
       if (done.download_url) {
-        triggerFileDownload(done.download_url, done.filename);
-        onNotify('success', `Video ready (${selectedQuality} ${selectedFormat.toUpperCase()}).`);
+        setActiveJob({ ...done, message: 'Saving file to your device...' });
+        const savedRel = await triggerFileDownload(done.download_url, done.filename);
+        setActiveJob({
+          ...done,
+          message: savedRel ? `Saved to ${savedRel}` : 'Download complete!',
+        });
+        onNotify(
+          'success',
+          savedRel
+            ? `Saved to ${savedRel}`
+            : `Video ready (${selectedQuality} ${selectedFormat.toUpperCase()}).`
+        );
         onRecordHistory({
           title: analysis.title,
           platform: analysis.platform_name,
@@ -118,8 +128,13 @@ export function DownloadPanel({
       const { job_id } = await startAudioDownload(analysis.url, audioFormat, audioBitrate);
       const done = await pollJobUntilDone(job_id, setActiveJob);
       if (done.download_url) {
-        triggerFileDownload(done.download_url, done.filename);
-        onNotify('success', `Audio extracted (${audioFormat.toUpperCase()}).`);
+        setActiveJob({ ...done, message: 'Saving audio to your device...' });
+        const savedRel = await triggerFileDownload(done.download_url, done.filename);
+        setActiveJob({
+          ...done,
+          message: savedRel ? `Saved to ${savedRel}` : 'Audio download complete!',
+        });
+        onNotify('success', savedRel ? `Saved to ${savedRel}` : `Audio extracted (${audioFormat.toUpperCase()}).`);
         onRecordHistory({
           title: analysis.title,
           platform: analysis.platform_name,
@@ -314,9 +329,27 @@ export function DownloadPanel({
       {/* Real Backend Processing Progress */}
       {activeJob && (
         <div className="rounded-xl border border-[#262C38] bg-[#11151D] p-3.5 space-y-2">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-white">{activeJob.message}</span>
-            <span className="font-mono text-[#26D9C3]">{Math.round(activeJob.progress)}%</span>
+          <div className="flex items-center justify-between gap-3 text-xs">
+            <span className="font-medium text-white truncate">{activeJob.message}</span>
+            <div className="flex items-center gap-2.5 shrink-0">
+              {activeJob.status === 'completed' && activeJob.download_url && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const saved = await triggerFileDownload(
+                      activeJob.download_url!,
+                      activeJob.filename
+                    );
+                    if (saved) onNotify('success', `Saved to ${saved}`);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#26D9C3]/15 border border-[#26D9C3]/40 px-2.5 py-1 text-[11px] font-semibold text-[#26D9C3] hover:bg-[#26D9C3]/25"
+                >
+                  <Download className="h-3 w-3" />
+                  Save File
+                </button>
+              )}
+              <span className="font-mono text-[#26D9C3]">{Math.round(activeJob.progress)}%</span>
+            </div>
           </div>
           <div className="h-2 w-full overflow-hidden rounded-full bg-[#262C38]">
             <motion.div

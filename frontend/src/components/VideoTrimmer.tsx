@@ -205,10 +205,17 @@ export function VideoTrimmer({
       );
       const done = await pollJobUntilDone(job_id, setTrimJob);
       if (done.download_url) {
-        triggerFileDownload(done.download_url, done.filename);
+        setTrimJob({ ...done, message: 'Saving trimmed clip to your device...' });
+        const savedRel = await triggerFileDownload(done.download_url, done.filename);
+        setTrimJob({
+          ...done,
+          message: savedRel ? `Saved to ${savedRel}` : 'Trimmed clip downloaded!',
+        });
         onNotify(
           'success',
-          `Trimmed clip (${formatDuration(effectiveStart)} – ${formatDuration(effectiveEnd)}) ready!`
+          savedRel
+            ? `Saved to ${savedRel}`
+            : `Trimmed clip (${formatDuration(effectiveStart)} – ${formatDuration(effectiveEnd)}) ready!`
         );
         onRecordHistory({
           title: analysis.title,
@@ -463,9 +470,27 @@ export function VideoTrimmer({
 
       {trimJob && (
         <div className="rounded-xl border border-[#262C38] bg-[#11151D] p-3.5 space-y-2">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-white">{trimJob.message}</span>
-            <span className="font-mono text-[#26D9C3]">{Math.round(trimJob.progress)}%</span>
+          <div className="flex items-center justify-between gap-3 text-xs">
+            <span className="font-medium text-white truncate">{trimJob.message}</span>
+            <div className="flex items-center gap-2.5 shrink-0">
+              {trimJob.status === 'completed' && trimJob.download_url && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const saved = await triggerFileDownload(
+                      trimJob.download_url!,
+                      trimJob.filename
+                    );
+                    if (saved) onNotify('success', `Saved to ${saved}`);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#26D9C3]/15 border border-[#26D9C3]/40 px-2.5 py-1 text-[11px] font-semibold text-[#26D9C3] hover:bg-[#26D9C3]/25"
+                >
+                  <Download className="h-3 w-3" />
+                  Save Clip
+                </button>
+              )}
+              <span className="font-mono text-[#26D9C3]">{Math.round(trimJob.progress)}%</span>
+            </div>
           </div>
           <div className="h-2 w-full overflow-hidden rounded-full bg-[#262C38]">
             <motion.div
