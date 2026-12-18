@@ -1,13 +1,16 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
-from fastapi.responses import FileResponse
+from urllib.parse import quote
+import httpx
+from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi.responses import FileResponse, StreamingResponse
 
 from app.models.schemas import DownloadRequest, JobCreatedResponse, JobStatusResponse
 from app.services.download_manager import download_manager
 from app.services.platform_detector import detect_platform
+from app.services.video_extractor import get_cached_title, get_progressive_stream_url
 from app.services.video_processor import process_video_download
-from app.utils.security import rate_limiter, validate_url
+from app.utils.security import rate_limiter, sanitize_filename, validate_url
 
 router = APIRouter(tags=["download"])
 
@@ -19,6 +22,23 @@ async def start_video_download(payload: DownloadRequest, request: Request) -> Jo
     adapter = detect_platform(url)
     adapter.ensure_supported()
 
+    # Fast-path: if a progressive MP4 already matches this quality, stream directly without disk wait
+    if payload.format == "mp4" and get_progressive_stream_url(url, payload.quality):
+        resolved_title = (payload.title or "").strip() or get_cached_title(url) or f"clipora_{payload.quality}"
+        safe_name = f"{sanitize_filename(resolved_title)}.mp4"
+        direct_url = (
+            f"/api/stream-direct?url={quote(url, safe='')}"
+            f"&quality={quote(payload.quality, safe='')}"
+            f"&title={quote(resolved_title, safe='')}"
+        )
+        return JobCreatedResponse(
+            job_id="direct",
+            status="completed",
+            message="Streaming directly...",
+            direct_url=direct_url,
+            filename=safe_name,
+        )
+
     job = download_manager.create_job("Queued video download...")
     download_manager.launch(
         job,
@@ -28,6 +48,49 @@ async def start_video_download(payload: DownloadRequest, request: Request) -> Jo
         job_id=job.job_id,
         status=job.status,
         message=job.message,
+    )
+
+
+@router.get("/stream-direct")
+async def stream_direct_video(
+    url: str = Query(...),
+    quality: str = Query("best"),
+    title: str = Query("clipora_video"),
+) -> StreamingResponse:
+    clean_url = validate_url(url)
+    cdn_url = get_progressive_stream_url(clean_url, quality)
+    if not cdn_url:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Direct stream expired. Please re-analyze the video.",
+        )
+
+    safe_name = f"{sanitize_filename(title)}.mp4"
+    client = httpx.AsyncClient(timeout=60.0, follow_redirects=True)
+    req = client.build_request("GET", cdn_url)
+    resp = await client.send(req, stream=True)
+    if resp.status_code >= 400:
+        await resp.aclose()
+        await client.aclose()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Upstream CDN rejected stream.")
+
+    async def _iter_chunks():
+        try:
+            async for chunk in resp.aiter_bytes(chunk_size=65536):
+                yield chunk
+        finally:
+            await resp.aclose()
+            await client.aclose()
+
+    headers = {"Content-Disposition": f'attachment; filename="{safe_name}"'}
+    content_length = resp.headers.get("content-length")
+    if content_length:
+        headers["Content-Length"] = content_length
+
+    return StreamingResponse(
+        _iter_chunks(),
+        media_type="video/mp4",
+        headers=headers,
     )
 
 

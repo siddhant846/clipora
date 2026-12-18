@@ -78,13 +78,44 @@ export function DownloadPanel({
     });
 
     try {
-      const { job_id } = await startVideoDownload(
+      const startRes = await startVideoDownload(
         analysis.url,
         selectedQuality,
         selectedFormat,
         analysis.title
       );
-      const done = await pollJobUntilDone(job_id, setActiveJob);
+      if (startRes.direct_url) {
+        const directJob: JobStatusResponse = {
+          job_id: 'direct',
+          status: 'completed',
+          progress: 100,
+          message: 'Streaming directly to your device...',
+          download_url: startRes.direct_url,
+          filename: startRes.filename,
+        };
+        setActiveJob(directJob);
+        const savedRel = await triggerFileDownload(startRes.direct_url, startRes.filename);
+        setActiveJob({
+          ...directJob,
+          message: savedRel ? `Saved to ${savedRel}` : 'Download started!',
+        });
+        onNotify(
+          'success',
+          savedRel
+            ? `Saved to ${savedRel}`
+            : `Video ready (${selectedQuality} ${selectedFormat.toUpperCase()}).`
+        );
+        onRecordHistory({
+          title: analysis.title,
+          platform: analysis.platform_name,
+          type: 'video',
+          qualityOrFormat: `${selectedQuality} ${selectedFormat.toUpperCase()}`,
+          filename: startRes.filename || `${analysis.title}.${selectedFormat}`,
+        });
+        return;
+      }
+
+      const done = await pollJobUntilDone(startRes.job_id, setActiveJob);
       if (done.download_url) {
         setActiveJob({ ...done, message: 'Saving file to your device...' });
         const savedRel = await triggerFileDownload(done.download_url, done.filename);

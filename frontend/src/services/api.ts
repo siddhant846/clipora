@@ -62,13 +62,13 @@ export async function startVideoDownload(
   quality: string,
   format: 'mp4' | 'webm',
   title?: string
-): Promise<{ job_id: string }> {
+): Promise<{ job_id: string; direct_url?: string | null; filename?: string | null }> {
   const res = await fetch(`${API_BASE}/download`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url, quality, format, title }),
   });
-  return handleResponse<{ job_id: string }>(res);
+  return handleResponse<{ job_id: string; direct_url?: string | null; filename?: string | null }>(res);
 }
 
 export async function startTrimDownload(

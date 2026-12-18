@@ -96,32 +96,57 @@ async def process_video_download(
     output_template = str(job.work_dir / "output.%(ext)s")
     fmt_selector = _build_format_selector(quality, ext)
 
-    cmd = [
-        sys.executable,
-        "-m",
-        "yt_dlp",
-        "--no-playlist",
-        "--newline",
-        "--no-warnings",
-        "--concurrent-fragments",
-        "4",
-        "--extractor-args",
-        "youtube:player_client=android_vr,tv,web",
-        "--max-filesize",
-        f"{settings.MAX_FILE_SIZE_MB}M",
-        "-f",
-        fmt_selector,
-        "--merge-output-format",
-        ext,
-        "-o",
-        output_template,
-        "--print",
-        "after_move:title=%(title)s",
-        *adapter.yt_dlp_extra_args(),
-        url,
-    ]
+    def _progress_hook(d: dict) -> None:
+        st = d.get("status")
+        if st == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            downloaded = d.get("downloaded_bytes") or 0
+            if total > 0:
+                pct = (downloaded / total) * 100.0
+                job.progress = min(92.0, 5.0 + (pct / 100.0) * 87.0)
+                job.message = f"Downloading media ({pct:.0f}%)..."
+        elif st == "finished":
+            job.status = "processing"
+            job.progress = 94.0
+            job.message = "Finalizing video..."
 
-    await _run_ytdlp_with_progress(cmd, job, adapter.name, 5.0, 92.0)
+    def _download_in_process() -> None:
+        import yt_dlp
+
+        ydl_opts: dict = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "format": fmt_selector,
+            "merge_output_format": ext,
+            "outtmpl": output_template,
+            "max_filesize": settings.max_file_size_bytes,
+            "concurrent_fragment_downloads": 12,
+            "buffersize": 65536,
+            "retries": 3,
+            "fragment_retries": 3,
+            "progress_hooks": [_progress_hook],
+            "extractor_args": {
+                "youtube": {
+                    "player_client": ["android_vr", "tv", "web"],
+                }
+            },
+        }
+        if adapter.id == "youtube":
+            ydl_opts["http_chunk_size"] = 10 * 1024 * 1024
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.download([url])
+
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(_download_in_process),
+            timeout=settings.PROCESS_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        raise RuntimeError("Processing timed out. Please try a shorter clip or lower resolution.")
+    except Exception as exc:
+        raise RuntimeError(_friendly_ytdlp_error(str(exc), adapter.name))
 
     out_file = _find_output_file(job.work_dir)
     if not out_file or not out_file.exists():

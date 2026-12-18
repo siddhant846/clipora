@@ -13,6 +13,7 @@ from app.utils.security import validate_url
 
 # In-memory TTL cache for analyzed video metadata (10 minutes)
 _ANALYZE_CACHE: Dict[str, Tuple[float, AnalyzeResponse]] = {}
+_PROGRESSIVE_CACHE: Dict[str, Tuple[float, Dict[int, str]]] = {}
 _ANALYZE_CACHE_TTL = 600.0
 
 
@@ -20,6 +21,24 @@ def get_cached_title(url: str) -> Optional[str]:
     cached = _ANALYZE_CACHE.get(url)
     if cached:
         return cached[1].title
+    return None
+
+
+def get_progressive_stream_url(url: str, quality: str) -> Optional[str]:
+    entry = _PROGRESSIVE_CACHE.get(url)
+    if not entry or (time.monotonic() - entry[0]) >= _ANALYZE_CACHE_TTL:
+        return None
+    by_h = entry[1]
+    if not by_h:
+        return None
+    if quality == "best":
+        best_h = max(by_h.keys())
+        return by_h[best_h]
+    digits = "".join(ch for ch in quality if ch.isdigit())
+    if digits:
+        req_h = int(digits)
+        if req_h in by_h:
+            return by_h[req_h]
     return None
 
 
@@ -246,6 +265,22 @@ async def analyze_video_url(raw_url: str) -> AnalyzeResponse:
     )
     if len(_ANALYZE_CACHE) > 100:
         _ANALYZE_CACHE.clear()
-    _ANALYZE_CACHE[url] = (time.monotonic(), response)
+        _PROGRESSIVE_CACHE.clear()
+
+    prog_map: Dict[int, str] = {}
+    for f in formats:
+        if (
+            f.get("url")
+            and (f.get("ext") or "").lower() == "mp4"
+            and f.get("vcodec") not in (None, "none")
+            and f.get("acodec") not in (None, "none")
+            and str(f.get("protocol", "")).startswith("http")
+            and isinstance(f.get("height"), int)
+        ):
+            prog_map[int(f["height"])] = f["url"]
+
+    now_ts = time.monotonic()
+    _ANALYZE_CACHE[url] = (now_ts, response)
+    _PROGRESSIVE_CACHE[url] = (now_ts, prog_map)
     return response
 

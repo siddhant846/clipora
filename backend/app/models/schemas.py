@@ -99,6 +99,8 @@ class JobCreatedResponse(BaseModel):
     job_id: str
     status: JobState
     message: str
+    direct_url: Optional[str] = None
+    filename: Optional[str] = None
 
 
 class JobStatusResponse(BaseModel):
