@@ -1,0 +1,301 @@
+import type {
+  AnalyzeResponse,
+  JobStatusResponse,
+  PlatformInfo,
+} from '../types/media';
+
+const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || '/api';
+
+export function resolveApiUrl(path: string): string {
+  if (!path) return path;
+  if (path.startsWith('http://') || path.startsWith('https://')) return path;
+  if (API_BASE.startsWith('http') && path.startsWith('/api/')) {
+    return `${API_BASE}${path.slice(4)}`;
+  }
+  return path;
+}
+
+async function handleResponse<T>(res: Response): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    if (contentType.includes('application/json')) {
+      try {
+        const data = await res.json();
+        if (data?.detail) {
+          message = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+        }
+      } catch {
+        // ignore json parse failure
+      }
+    }
+    throw new Error(message);
+  }
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      'Backend API is not connected to this Firebase Hosting site yet. Run Clipora locally or deploy the backend to Cloud Run (see DEPLOY_FIREBASE.md).'
+    );
+  }
+  return res.json() as Promise<T>;
+}
+
+export async function analyzeVideo(url: string): Promise<AnalyzeResponse> {
+  const res = await fetch(`${API_BASE}/analyze`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  return handleResponse<AnalyzeResponse>(res);
+}
+
+export async function fetchPlatforms(): Promise<PlatformInfo[]> {
+  const res = await fetch(`${API_BASE}/platforms`);
+  return handleResponse<PlatformInfo[]>(res);
+}
+
+export async function startVideoDownload(
+  url: string,
+  quality: string,
+  format: 'mp4' | 'webm'
+): Promise<{ job_id: string }> {
+  const res = await fetch(`${API_BASE}/download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, quality, format }),
+  });
+  return handleResponse<{ job_id: string }>(res);
+}
+
+export async function startTrimDownload(
+  url: string,
+  start_time: number,
+  end_time: number,
+  quality: string,
+  precise: boolean
+): Promise<{ job_id: string }> {
+  const res = await fetch(`${API_BASE}/trim`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, start_time, end_time, quality, precise }),
+  });
+  return handleResponse<{ job_id: string }>(res);
+}
+
+export async function startAudioDownload(
+  url: string,
+  format: 'mp3' | 'wav',
+  bitrate: '128' | '192' | '320'
+): Promise<{ job_id: string }> {
+  const res = await fetch(`${API_BASE}/audio`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, format, bitrate }),
+  });
+  return handleResponse<{ job_id: string }>(res);
+}
+
+export async function convertVideoFile(
+  file: File,
+  targetFormat: 'mp4' | 'webm' | 'mp3' | 'wav'
+): Promise<{ job_id: string }> {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('target_format', targetFormat);
+  const res = await fetch(`${API_BASE}/convert`, {
+    method: 'POST',
+    body: form,
+  });
+  return handleResponse<{ job_id: string }>(res);
+}
+
+export async function getJobStatus(jobId: string): Promise<JobStatusResponse> {
+  const res = await fetch(`${API_BASE}/status/${encodeURIComponent(jobId)}`);
+  return handleResponse<JobStatusResponse>(res);
+}
+
+export async function pollJobUntilDone(
+  jobId: string,
+  onProgress: (status: JobStatusResponse) => void
+): Promise<JobStatusResponse> {
+  while (true) {
+    const status = await getJobStatus(jobId);
+    if (status.download_url) {
+      status.download_url = resolveApiUrl(status.download_url);
+    }
+    onProgress(status);
+    if (status.status === 'completed') {
+      return status;
+    }
+    if (status.status === 'failed') {
+      throw new Error(status.error || status.message || 'Processing failed.');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 900));
+  }
+}
+
+export function triggerFileDownload(downloadUrl: string, filename?: string | null): void {
+  const link = document.createElement('a');
+  link.href = resolveApiUrl(downloadUrl);
+  if (filename) link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+export async function downloadThumbnailFile(url: string, thumbnailUrl?: string | null): Promise<void> {
+  const res = await fetch(`${API_BASE}/thumbnail`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, thumbnail_url: thumbnailUrl }),
+  });
+  if (!res.ok) {
+    let msg = 'Failed to download thumbnail.';
+    try {
+      const err = await res.json();
+      if (err?.detail) msg = err.detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = 'clipora_thumbnail.jpg';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(objectUrl);
+}
+
+export async function getDownloadSettings(): Promise<{ download_path: string | null }> {
+  const res = await fetch(`${API_BASE}/settings`);
+  return handleResponse<{ download_path: string | null }>(res);
+}
+
+export async function saveDownloadSettings(
+  download_path: string | null
+): Promise<{ download_path: string | null; message: string }> {
+  const res = await fetch(`${API_BASE}/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ download_path }),
+  });
+  return handleResponse<{ download_path: string | null; message: string }>(res);
+}
+
+export interface AIClipWord {
+  word: string;
+  start: number;
+  end: number;
+}
+
+export interface AIClipSuggestion {
+  id: string;
+  title: string;
+  start_time: number;
+  end_time: number;
+  duration: number;
+  category: string;
+  engagement_score: number;
+  reason: string;
+  transcript: string;
+  words: AIClipWord[];
+}
+
+export interface AIAnalyzeResult {
+  session_id: string;
+  source_preview_url: string;
+  duration: number;
+  language: string;
+  clips: AIClipSuggestion[];
+}
+
+export async function startAIStudioAnalysis(payload: {
+  url?: string;
+  file?: File;
+}): Promise<{ job_id: string }> {
+  const form = new FormData();
+  if (payload.file) form.append('file', payload.file);
+  if (payload.url) form.append('url', payload.url);
+  const res = await fetch(`${API_BASE}/ai-studio/analyze`, {
+    method: 'POST',
+    body: form,
+  });
+  return handleResponse<{ job_id: string }>(res);
+}
+
+export async function pollAIAnalysisUntilDone(
+  jobId: string,
+  onProgress: (status: JobStatusResponse) => void
+): Promise<AIAnalyzeResult> {
+  while (true) {
+    const res = await fetch(`${API_BASE}/ai-studio/analyze-result/${encodeURIComponent(jobId)}`);
+    const data = await handleResponse<{ job: JobStatusResponse; result: AIAnalyzeResult | null }>(res);
+    onProgress(data.job);
+    if (data.job.status === 'completed' && data.result) {
+      data.result.source_preview_url = resolveApiUrl(data.result.source_preview_url);
+      return data.result;
+    }
+    if (data.job.status === 'failed') {
+      throw new Error(data.job.error || data.job.message || 'AI analysis failed.');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}
+
+export interface FaceKeyframe {
+  t: number;
+  x: number;
+  y: number;
+  detected: boolean;
+}
+
+export interface FaceTrackResult {
+  method: string;
+  faces_found_ratio: number;
+  keyframes: FaceKeyframe[];
+}
+
+export async function trackFaceInClip(
+  session_id: string,
+  start_time: number,
+  end_time: number
+): Promise<FaceTrackResult> {
+  const res = await fetch(`${API_BASE}/ai-studio/track-face`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id, start_time, end_time }),
+  });
+  return handleResponse<FaceTrackResult>(res);
+}
+
+export async function generateViralShort(payload: {
+  session_id: string;
+  start_time: number;
+  end_time: number;
+  layout: 'auto_reframe' | 'split_blur' | 'pip_speaker';
+  captions_enabled: boolean;
+  caption_style: 'ae_impact' | 'ae_smooth' | 'ae_creator' | 'bold_pop' | 'clean_minimal' | 'neon_glow' | 'boxed';
+  animation_mode: 'impact' | 'smooth';
+  emphasize_keywords: boolean;
+  font_family: string;
+  primary_color: string;
+  highlight_color: string;
+  position: 'bottom' | 'center' | 'top';
+  words: AIClipWord[];
+  transcript: string;
+  clip_title: string;
+  face_tracking_enabled?: boolean;
+  manual_focus_x?: number | null;
+  face_keyframes?: FaceKeyframe[] | null;
+}): Promise<{ job_id: string }> {
+  const res = await fetch(`${API_BASE}/ai-studio/generate-short`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<{ job_id: string }>(res);
+}
+

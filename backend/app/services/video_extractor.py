@@ -1,0 +1,219 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException, status
+
+from app.config import settings
+from app.models.schemas import AnalyzeResponse, QualityOption
+from app.services.platform_detector import detect_platform
+from app.utils.security import validate_url
+from app.utils.subproc import run_command_capture
+
+
+def _friendly_ytdlp_error(stderr: str, platform_name: str) -> str:
+    lower = (stderr or "").lower()
+    if "private" in lower or "sign in" in lower or "login" in lower or "cookies" in lower or "authentication" in lower:
+        return (
+            f"This {platform_name} video appears to be private or requires authentication. "
+            "Clipora only processes publicly accessible videos."
+        )
+    if "drm" in lower or "widevine" in lower:
+        return "This video is DRM-protected and cannot be downloaded."
+    if "geo" in lower or "not available in your country" in lower:
+        return "This video is restricted in the server's region and cannot be accessed."
+    if "unsupported url" in lower:
+        return f"The provided URL is not a supported video link on {platform_name}."
+    if "video unavailable" in lower or "does not exist" in lower or "404" in lower:
+        return "This video is unavailable or has been removed."
+    if "429" in lower or "too many requests" in lower or "rate limit" in lower:
+        return f"{platform_name} is temporarily rate-limiting requests. Please try again later."
+    return f"Unable to extract video metadata from {platform_name}. Please verify the link is a public video."
+
+
+def _pick_preview_url(formats: List[Dict[str, Any]]) -> Optional[str]:
+    """Pick the best progressive MP4 stream (video+audio) for HTML5 preview."""
+    progressive = [
+        f
+        for f in formats
+        if f.get("url")
+        and f.get("ext") == "mp4"
+        and f.get("vcodec") not in (None, "none")
+        and f.get("acodec") not in (None, "none")
+        and str(f.get("protocol", "")).startswith("http")
+    ]
+    if progressive:
+        # Prefer <= 720p for fast browser preview loading
+        under_720 = [f for f in progressive if (f.get("height") or 0) <= 720]
+        pool = under_720 or progressive
+        pool.sort(key=lambda f: f.get("height") or 0, reverse=True)
+        return pool[0].get("url")
+
+    # Fallback: any http mp4 video stream
+    any_mp4 = [
+        f
+        for f in formats
+        if f.get("url")
+        and f.get("ext") == "mp4"
+        and f.get("vcodec") not in (None, "none")
+        and str(f.get("protocol", "")).startswith("http")
+    ]
+    if any_mp4:
+        under_720 = [f for f in any_mp4 if (f.get("height") or 0) <= 720]
+        pool = under_720 or any_mp4
+        pool.sort(key=lambda f: f.get("height") or 0, reverse=True)
+        return pool[0].get("url")
+    return None
+
+
+def _extract_qualities(formats: List[Dict[str, Any]]) -> tuple[List[QualityOption], List[str], bool]:
+    """Extract only genuinely available resolutions and formats."""
+    by_height: Dict[int, Dict[str, Any]] = {}
+    all_exts = set()
+    audio_available = False
+
+    for f in formats:
+        vcodec = f.get("vcodec")
+        acodec = f.get("acodec")
+        ext = (f.get("ext") or "").lower()
+        height = f.get("height")
+
+        if acodec and acodec != "none":
+            audio_available = True
+
+        if vcodec and vcodec != "none" and isinstance(height, int) and height >= 144:
+            if ext in ("mp4", "webm"):
+                all_exts.add(ext)
+            entry = by_height.setdefault(height, {"exts": set(), "filesize": None})
+            if ext in ("mp4", "webm"):
+                entry["exts"].add(ext)
+            else:
+                entry["exts"].add("mp4")
+            size = f.get("filesize") or f.get("filesize_approx")
+            if isinstance(size, int) and size > 0:
+                if entry["filesize"] is None or size > entry["filesize"]:
+                    entry["filesize"] = size
+
+    # Map standard heights cleanly while keeping non-standard if needed
+    qualities: List[QualityOption] = []
+    for h in sorted(by_height.keys()):
+        info = by_height[h]
+        qualities.append(
+            QualityOption(
+                quality=f"{h}p",
+                height=h,
+                exts=sorted(info["exts"]) or ["mp4"],
+                filesize=info["filesize"],
+            )
+        )
+
+    if not all_exts:
+        all_exts.add("mp4")
+
+    return qualities, sorted(all_exts), audio_available
+
+
+async def analyze_video_url(raw_url: str) -> AnalyzeResponse:
+    url = validate_url(raw_url)
+    adapter = detect_platform(url)
+    adapter.ensure_supported()
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--dump-json",
+        "--no-playlist",
+        "--no-warnings",
+        "--skip-download",
+        *adapter.yt_dlp_extra_args(),
+        url,
+    ]
+
+    try:
+        returncode, stdout, stderr = await run_command_capture(cmd, timeout=45)
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Timed out while analyzing the video URL. Please try again.",
+        )
+
+    if returncode != 0:
+        err_text = stderr.decode("utf-8", errors="ignore")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=_friendly_ytdlp_error(err_text, adapter.name),
+        )
+
+    raw_json = stdout.decode("utf-8", errors="ignore").strip()
+    if not raw_json:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="No video metadata returned for this URL.",
+        )
+
+    # yt-dlp may output multiple JSON lines for playlists; take the first
+    first_line = raw_json.splitlines()[0]
+    try:
+        info = json.loads(first_line)
+    except json.JSONDecodeError:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to parse video metadata.",
+        )
+
+    duration = info.get("duration")
+    if isinstance(duration, (int, float)) and duration > settings.MAX_VIDEO_DURATION_SECONDS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Video duration ({int(duration // 60)}m) exceeds the maximum allowed "
+                f"limit of {settings.MAX_VIDEO_DURATION_SECONDS // 60} minutes."
+            ),
+        )
+
+    formats = info.get("formats") or []
+    qualities, available_formats, audio_available = _extract_qualities(formats)
+    preview_url = _pick_preview_url(formats) or info.get("url")
+
+    thumbs_raw = info.get("thumbnails") or []
+    thumbs = [
+        t["url"]
+        for t in reversed(thumbs_raw)
+        if isinstance(t, dict) and isinstance(t.get("url"), str) and t["url"].startswith("http")
+    ]
+    main_thumb = info.get("thumbnail") or (thumbs[0] if thumbs else None)
+    if main_thumb and main_thumb not in thumbs:
+        thumbs.insert(0, main_thumb)
+
+    warnings: List[str] = []
+    if adapter.status == "limited" and adapter.notes:
+        warnings.append(adapter.notes)
+    if not preview_url:
+        warnings.append("Direct browser preview stream is unavailable for this source, but trimming and downloading still work.")
+
+    estimated_size = info.get("filesize") or info.get("filesize_approx")
+    if not estimated_size and qualities:
+        estimated_size = qualities[-1].filesize
+
+    return AnalyzeResponse(
+        url=url,
+        platform=adapter.id,
+        platform_name=adapter.name,
+        platform_status=adapter.status,
+        title=info.get("title") or "Untitled Video",
+        uploader=info.get("uploader") or info.get("channel") or info.get("creator"),
+        duration=float(duration) if isinstance(duration, (int, float)) else None,
+        thumbnail=main_thumb,
+        thumbnails=thumbs[:6],
+        qualities=qualities,
+        available_formats=available_formats,
+        preview_url=preview_url,
+        audio_available=audio_available,
+        estimated_filesize=estimated_size,
+        warnings=warnings,
+    )
+

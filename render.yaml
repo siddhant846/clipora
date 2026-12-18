@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: clipora-api
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: ALLOWED_ORIGINS
+        value: https://clipora-studio-live.web.app,https://clipora-studio-live.firebaseapp.com,http://localhost:5173,http://localhost:5174
+      - key: MAX_FILE_SIZE_MB
+        value: "250"
+      - key: MAX_CONCURRENT_JOBS
+        value: "2"
+
