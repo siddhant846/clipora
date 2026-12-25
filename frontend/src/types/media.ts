@@ -68,7 +68,7 @@ export interface HistoryItem {
   id: string;
   title: string;
   platform: string;
-  type: 'video' | 'audio' | 'trim' | 'thumbnail' | 'convert';
+  type: 'video' | 'audio' | 'trim' | 'thumbnail' | 'convert' | 'srt';
   qualityOrFormat: string;
   filename: string;
   timestamp: number;

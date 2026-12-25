@@ -87,6 +87,12 @@ class AudioRequest(BaseModel):
     title: Optional[str] = None
 
 
+class SubtitleRequest(BaseModel):
+    url: str = Field(..., min_length=5, max_length=2048)
+    words_per_cue: Literal[1, 2, 3] = 2
+    title: Optional[str] = None
+
+
 class ThumbnailRequest(BaseModel):
     url: str = Field(..., min_length=5, max_length=2048)
     thumbnail_url: Optional[str] = None

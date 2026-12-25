@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Download,
+  FileText,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -13,6 +14,7 @@ import {
   downloadThumbnailFile,
   pollJobUntilDone,
   startAudioDownload,
+  startSubtitleDownload,
   startVideoDownload,
   triggerFileDownload,
 } from '../services/api';
@@ -27,7 +29,7 @@ interface DownloadPanelProps {
   onRecordHistory: (entry: {
     title: string;
     platform: string;
-    type: 'video' | 'audio' | 'thumbnail';
+    type: 'video' | 'audio' | 'thumbnail' | 'srt';
     qualityOrFormat: string;
     filename: string;
   }) => void;
@@ -52,9 +54,10 @@ export function DownloadPanel({
   );
   const [audioFormat, setAudioFormat] = useState<'mp3' | 'wav'>('mp3');
   const [audioBitrate, setAudioBitrate] = useState<'128' | '192' | '320'>('192');
+  const [srtWordsPerCue, setSrtWordsPerCue] = useState<1 | 2 | 3>(2);
 
   const [activeJob, setActiveJob] = useState<JobStatusResponse | null>(null);
-  const [busyMode, setBusyMode] = useState<'video' | 'audio' | 'thumb' | null>(null);
+  const [busyMode, setBusyMode] = useState<'video' | 'audio' | 'thumb' | 'srt' | null>(null);
 
   useEffect(() => {
     const q =
@@ -182,6 +185,53 @@ export function DownloadPanel({
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Audio extraction failed.';
+      onNotify('error', msg);
+      setActiveJob(null);
+    } finally {
+      setBusyMode(null);
+    }
+  };
+
+  const handleSubtitleDownload = async () => {
+    if (busyMode) return;
+    setBusyMode('srt');
+    setActiveJob({
+      job_id: '',
+      status: 'pending',
+      progress: 5,
+      message: `Preparing ${srtWordsPerCue}-word SRT subtitles...`,
+    });
+
+    try {
+      const { job_id } = await startSubtitleDownload(
+        analysis.url,
+        srtWordsPerCue,
+        analysis.title
+      );
+      const done = await pollJobUntilDone(job_id, setActiveJob);
+      if (done.download_url) {
+        setActiveJob({ ...done, message: 'Saving SRT file to your device...' });
+        const savedRel = await triggerFileDownload(done.download_url, done.filename);
+        setActiveJob({
+          ...done,
+          message: savedRel ? `Saved to ${savedRel}` : 'SRT download complete!',
+        });
+        onNotify(
+          'success',
+          savedRel
+            ? `Saved to ${savedRel}`
+            : `SRT ready (${srtWordsPerCue} word${srtWordsPerCue > 1 ? 's' : ''} per cue).`
+        );
+        onRecordHistory({
+          title: analysis.title,
+          platform: analysis.platform_name,
+          type: 'srt',
+          qualityOrFormat: `SRT (${srtWordsPerCue}w)`,
+          filename: done.filename || `${analysis.title}_${srtWordsPerCue}w.srt`,
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'SRT download failed.';
       onNotify('error', msg);
       setActiveJob(null);
     } finally {
@@ -332,6 +382,34 @@ export function DownloadPanel({
               <Music className="h-3.5 w-3.5 text-[#26D9C3]" />
             )}
             <span>Download Audio</span>
+          </button>
+
+          <div className="hidden sm:block h-5 w-px bg-[#262C38] mx-0.5" />
+
+          <select
+            value={srtWordsPerCue}
+            onChange={(e) => setSrtWordsPerCue(Number(e.target.value) as 1 | 2 | 3)}
+            disabled={!!busyMode}
+            className="rounded-xl border border-[#262C38] bg-[#11151D] px-3 py-2 text-xs font-medium text-white focus:border-[#7657FF] focus:outline-none"
+            aria-label="Words per SRT subtitle"
+          >
+            <option value={1}>1 word / line</option>
+            <option value={2}>2 words / line</option>
+            <option value={3}>3 words / line</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={handleSubtitleDownload}
+            disabled={!!busyMode}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#262C38] bg-[#11151D] px-3.5 py-2 text-xs font-semibold text-white hover:border-[#26D9C3]/60 disabled:opacity-50 transition-colors"
+          >
+            {busyMode === 'srt' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#7657FF]" />
+            ) : (
+              <FileText className="h-3.5 w-3.5 text-[#7657FF]" />
+            )}
+            <span>Download SRT</span>
           </button>
         </div>
 

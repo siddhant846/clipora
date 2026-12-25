@@ -46,8 +46,8 @@ def _friendly_ytdlp_error(stderr: str, platform_name: str) -> str:
     lower = (stderr or "").lower()
     if "not a bot" in lower or "confirm you" in lower:
         return (
-            f"{platform_name} is requesting bot verification from this cloud server IP. "
-            "Please try another video or run Clipora locally for unrestricted access."
+            f"{platform_name} is requesting bot verification for this video from the current network. "
+            "Clipora cannot bypass anti-bot verification."
         )
     if "unsupported url: https://www.pinterest.com" in lower or "unsupported url: http://www.pinterest.com" in lower:
         return (

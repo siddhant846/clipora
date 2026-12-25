@@ -197,3 +197,61 @@ def test_ai_captions_and_vertical_short_render(tmp_path):
     assert job.output_path is not None and job.output_path.exists()
     assert (job.work_dir / "captions.ass").exists()
 
+
+def test_srt_generation_1_2_3_words():
+    from app.services.subtitle_service import (
+        build_srt_from_words,
+        format_srt_timestamp,
+        parse_json3_to_words,
+        parse_vtt_to_words,
+    )
+
+    assert format_srt_timestamp(3661.25) == "01:01:01,250"
+
+    sample_words = [
+        {"word": "One", "start": 0.0, "end": 0.4},
+        {"word": "two", "start": 0.4, "end": 0.8},
+        {"word": "three", "start": 0.8, "end": 1.2},
+        {"word": "four", "start": 1.2, "end": 1.6},
+    ]
+
+    srt_1 = build_srt_from_words(sample_words, words_per_cue=1)
+    assert srt_1.count("-->") == 4
+    assert "One" in srt_1 and "four" in srt_1
+
+    srt_2 = build_srt_from_words(sample_words, words_per_cue=2)
+    assert srt_2.count("-->") == 2
+    assert "One two" in srt_2 and "three four" in srt_2
+
+    srt_3 = build_srt_from_words(sample_words, words_per_cue=3)
+    assert srt_3.count("-->") == 2
+    assert "One two three" in srt_3 and "\nfour" in srt_3
+
+    vtt = """WEBVTT
+
+00:00:00.000 --> 00:00:02.000
+Hello world
+
+00:00:02.000 --> 00:00:04.000
+Hello world again
+"""
+    parsed_vtt = parse_vtt_to_words(vtt)
+    assert [w["word"] for w in parsed_vtt] == ["Hello", "world", "again"]
+
+    json3 = {
+        "events": [
+            {
+                "tStartMs": 1000,
+                "dDurationMs": 2000,
+                "segs": [
+                    {"utf8": "First ", "tOffsetMs": 0},
+                    {"utf8": "second", "tOffsetMs": 500},
+                ],
+            }
+        ]
+    }
+    parsed_json3 = parse_json3_to_words(json3)
+    assert [w["word"] for w in parsed_json3] == ["First", "second"]
+    assert parsed_json3[0]["start"] == pytest.approx(1.0)
+    assert parsed_json3[1]["start"] == pytest.approx(1.5)
+

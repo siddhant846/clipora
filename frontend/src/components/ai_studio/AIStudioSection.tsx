@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import {
   CheckSquare,
   Download,
+  FileText,
   FileUp,
   Info,
   Loader2,
@@ -28,6 +29,7 @@ import {
   triggerFileDownload,
 } from '../../services/api';
 import { formatDuration, parseTimestamp } from '../../utils/format';
+import { buildSrtFromWords, saveSrtFile } from '../../utils/srt';
 
 interface AIStudioSectionProps {
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
@@ -60,6 +62,7 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
   const [primaryColor, setPrimaryColor] = useState('#FFFFFF');
   const [highlightColor, setHighlightColor] = useState('#26D9C3');
   const [position, setPosition] = useState<'bottom' | 'center' | 'top'>('bottom');
+  const [srtWordsPerCue, setSrtWordsPerCue] = useState<1 | 2 | 3>(2);
 
   const [exportJob, setExportJob] = useState<JobStatusResponse | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -267,6 +270,43 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
     }
     return kfs[kfs.length - 1].x;
   }, [faceTrackingEnabled, manualFocusX, faceTrack, currentTime, startInput, selectedClip]);
+
+  const handleDownloadClipSrt = async () => {
+    if (!selectedClip) return;
+    const s = parseTimestamp(startInput) ?? selectedClip.start_time;
+    const e = parseTimestamp(endInput) ?? selectedClip.end_time;
+
+    let wordsPool = selectedClip.words;
+    if (
+      editableTranscript.trim() &&
+      editableTranscript.trim() !== selectedClip.transcript.trim()
+    ) {
+      const tokens = editableTranscript.trim().split(/\s+/).filter(Boolean);
+      const dur = Math.max(0.5, e - s);
+      const step = dur / Math.max(1, tokens.length);
+      wordsPool = tokens.map((word, idx) => ({
+        word,
+        start: s + idx * step,
+        end: s + (idx + 1) * step,
+      }));
+    } else {
+      wordsPool = wordsPool.filter((w) => w.end >= s && w.start <= e);
+    }
+
+    if (wordsPool.length === 0) {
+      onNotify('error', 'No caption words available for this clip.');
+      return;
+    }
+
+    const srt = buildSrtFromWords(wordsPool, srtWordsPerCue, s);
+    const safeStem = selectedClip.title.replace(/[^A-Za-z0-9._ -]+/g, ' ').trim().slice(0, 60) || 'clipora_clip';
+    const filename = `${safeStem}_${srtWordsPerCue}w.srt`;
+    const savedRel = await saveSrtFile(srt, filename);
+    onNotify(
+      'success',
+      savedRel ? `Saved to ${savedRel}` : `Downloaded SRT (${srtWordsPerCue} word${srtWordsPerCue > 1 ? 's' : ''}/cue)`
+    );
+  };
 
   const handleExportSingle = async () => {
     if (!result || !selectedClip || exporting) return;
@@ -610,6 +650,30 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
                               </motion.span>
                             ))}
                           </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#262C38]/70">
+                            <span className="text-[11px] text-[#A0A7B5]">Export SRT subtitles</span>
+                            <div className="flex items-center gap-2">
+                              <select
+                                value={srtWordsPerCue}
+                                onChange={(e) => setSrtWordsPerCue(Number(e.target.value) as 1 | 2 | 3)}
+                                className="rounded-lg border border-[#262C38] bg-[#171C26] px-2 py-1 text-[11px] text-white"
+                                aria-label="Words per SRT cue"
+                              >
+                                <option value={1}>1 word</option>
+                                <option value={2}>2 words</option>
+                                <option value={3}>3 words</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={handleDownloadClipSrt}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#26D9C3]/40 bg-[#26D9C3]/10 px-2.5 py-1 text-[11px] font-semibold text-[#26D9C3] hover:bg-[#26D9C3]/20"
+                              >
+                                <FileText className="h-3 w-3" />
+                                Download SRT
+                              </button>
+                            </div>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -824,6 +888,30 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
                                 title="Active word highlight color"
                                 className="h-4 w-4 cursor-pointer bg-transparent border-0"
                               />
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#262C38]/70">
+                            <span className="text-[11px] text-[#A0A7B5]">Export SRT subtitles</span>
+                            <div className="flex items-center gap-2">
+                              <select
+                                value={srtWordsPerCue}
+                                onChange={(e) => setSrtWordsPerCue(Number(e.target.value) as 1 | 2 | 3)}
+                                className="rounded-lg border border-[#262C38] bg-[#171C26] px-2 py-1 text-[11px] text-white"
+                                aria-label="Words per SRT cue"
+                              >
+                                <option value={1}>1 word</option>
+                                <option value={2}>2 words</option>
+                                <option value={3}>3 words</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={handleDownloadClipSrt}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#26D9C3]/40 bg-[#26D9C3]/10 px-2.5 py-1 text-[11px] font-semibold text-[#26D9C3] hover:bg-[#26D9C3]/20"
+                              >
+                                <FileText className="h-3 w-3" />
+                                Download SRT
+                              </button>
                             </div>
                           </div>
                         </div>

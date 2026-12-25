@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import ai_studio, analyze, audio, convert, download, settings as settings_routes, thumbnail, trim
+from app.api.routes import ai_studio, analyze, audio, convert, download, settings as settings_routes, subtitles, thumbnail, trim
 from app.config import settings
 from app.services.download_manager import download_manager
 
@@ -45,6 +45,7 @@ app.include_router(analyze.router, prefix="/api")
 app.include_router(download.router, prefix="/api")
 app.include_router(trim.router, prefix="/api")
 app.include_router(audio.router, prefix="/api")
+app.include_router(subtitles.router, prefix="/api")
 app.include_router(thumbnail.router, prefix="/api")
 app.include_router(convert.router, prefix="/api")
 app.include_router(settings_routes.router, prefix="/api")

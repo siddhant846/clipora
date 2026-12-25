@@ -1,0 +1,342 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from app.config import settings
+from app.services.ai_studio.clip_finder import _get_whisper_model
+from app.services.download_manager import JobRecord, download_manager
+from app.services.platform_detector import detect_platform
+from app.services.video_extractor import _friendly_ytdlp_error, get_cached_title
+from app.utils.security import sanitize_filename
+from app.utils.subproc import run_command_capture
+
+_VTT_TIME_RE = re.compile(
+    r"(?:(\d{2}):)?(\d{2}):(\d{2})\.(\d{3})\s*-->\s*(?:(\d{2}):)?(\d{2}):(\d{2})\.(\d{3})"
+)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def format_srt_timestamp(seconds: float) -> str:
+    sec = max(0.0, float(seconds))
+    total_ms = int(round(sec * 1000))
+    ms = total_ms % 1000
+    total_s = total_ms // 1000
+    s = total_s % 60
+    total_m = total_s // 60
+    m = total_m % 60
+    h = total_m // 60
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def build_srt_from_words(
+    words: List[Dict[str, Any]],
+    words_per_cue: int = 2,
+    offset: float = 0.0,
+) -> str:
+    """Group word-level timestamps into SRT cues of 1, 2, or 3 words per subtitle block."""
+    size = max(1, min(3, int(words_per_cue)))
+    cleaned: List[Dict[str, Any]] = []
+    for w in words:
+        text = str(w.get("word", "")).strip()
+        if not text:
+            continue
+        start = max(0.0, float(w.get("start", 0.0)) - offset)
+        end = max(start + 0.05, float(w.get("end", start + 0.25)) - offset)
+        cleaned.append({"word": text, "start": start, "end": end})
+
+    if not cleaned:
+        return ""
+
+    blocks: List[str] = []
+    cue_idx = 1
+    for i in range(0, len(cleaned), size):
+        chunk = cleaned[i : i + size]
+        start = chunk[0]["start"]
+        end = chunk[-1]["end"]
+        if end <= start:
+            end = start + 0.2
+        text_line = " ".join(item["word"] for item in chunk)
+        blocks.append(
+            f"{cue_idx}\n"
+            f"{format_srt_timestamp(start)} --> {format_srt_timestamp(end)}\n"
+            f"{text_line}"
+        )
+        cue_idx += 1
+
+    return "\n\n".join(blocks) + "\n"
+
+
+def _vtt_match_to_seconds(h: Optional[str], m: str, s: str, ms: str) -> float:
+    return int(h or 0) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+
+
+def parse_json3_to_words(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Parse YouTube json3 subtitle events into word-level timestamps."""
+    words: List[Dict[str, Any]] = []
+    events = data.get("events") or []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        segs = ev.get("segs")
+        if not segs:
+            continue
+        base_ms = float(ev.get("tStartMs", 0))
+        dur_ms = float(ev.get("dDurationMs", 0))
+        ev_end = (base_ms + dur_ms) / 1000.0
+
+        raw_words: List[Dict[str, Any]] = []
+        for seg in segs:
+            utf8 = str(seg.get("utf8", ""))
+            if not utf8 or utf8.strip() == "\n":
+                continue
+            t_offset = float(seg.get("tOffsetMs", 0))
+            seg_start = (base_ms + t_offset) / 1000.0
+            tokens = [t for t in utf8.split() if t]
+            for tok in tokens:
+                raw_words.append({"word": tok, "start": seg_start})
+
+        if not raw_words:
+            continue
+        for idx, item in enumerate(raw_words):
+            if idx + 1 < len(raw_words):
+                end_t = max(item["start"] + 0.08, raw_words[idx + 1]["start"])
+            else:
+                end_t = max(item["start"] + 0.25, ev_end)
+            words.append({"word": item["word"], "start": item["start"], "end": end_t})
+
+    return words
+
+
+def parse_vtt_to_words(vtt_text: str) -> List[Dict[str, Any]]:
+    """Parse WebVTT cues into deduplicated word-level timestamps."""
+    words: List[Dict[str, Any]] = []
+    lines = vtt_text.splitlines()
+    i = 0
+    last_line_text = ""
+
+    while i < len(lines):
+        match = _VTT_TIME_RE.search(lines[i])
+        if not match:
+            i += 1
+            continue
+
+        start = _vtt_match_to_seconds(match.group(1), match.group(2), match.group(3), match.group(4))
+        end = _vtt_match_to_seconds(match.group(5), match.group(6), match.group(7), match.group(8))
+        i += 1
+
+        cue_lines: List[str] = []
+        while i < len(lines) and lines[i].strip():
+            cleaned_line = _TAG_RE.sub("", lines[i]).strip()
+            if cleaned_line:
+                cue_lines.append(cleaned_line)
+            i += 1
+
+        if not cue_lines:
+            continue
+
+        cue_text = " ".join(cue_lines).strip()
+        if not cue_text or cue_text == last_line_text:
+            continue
+
+        # Handle YouTube rolling VTT captions where new cues repeat previous words
+        tokens = cue_text.split()
+        prev_tokens = last_line_text.split()
+        if prev_tokens and cue_text.startswith(last_line_text):
+            tokens = tokens[len(prev_tokens) :]
+        last_line_text = cue_text
+
+        if not tokens:
+            continue
+        span = max(0.2, end - start)
+        step = span / len(tokens)
+        for idx, tok in enumerate(tokens):
+            w_start = start + idx * step
+            w_end = w_start + step
+            words.append({"word": tok, "start": w_start, "end": w_end})
+
+    return words
+
+
+def _try_extract_platform_subtitles(work_dir: Path, url: str) -> List[Dict[str, Any]]:
+    """Attempt to download existing manual/auto subtitles without downloading video."""
+    import yt_dlp
+
+    ydl_opts: Dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "skip_download": True,
+        "writesubtitles": True,
+        "writeautomaticsub": True,
+        "subtitleslangs": ["en", "en-US", "en-GB", "en-orig", "hi", "all"],
+        "subtitlesformat": "json3/vtt/best",
+        "outtmpl": str(work_dir / "subs.%(ext)s"),
+        "extractor_args": {
+            "youtube": {
+                "player_client": ["android_vr", "tv", "web"],
+            }
+        },
+    }
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.download([url])
+    except Exception:
+        return []
+
+    json3_files = sorted(work_dir.glob("subs*.json3"))
+    if json3_files:
+        try:
+            data = json.loads(json3_files[0].read_text(encoding="utf-8", errors="ignore"))
+            parsed = parse_json3_to_words(data)
+            if parsed:
+                return parsed
+        except Exception:
+            pass
+
+    vtt_files = sorted(work_dir.glob("subs*.vtt"))
+    if vtt_files:
+        try:
+            text = vtt_files[0].read_text(encoding="utf-8", errors="ignore")
+            parsed = parse_vtt_to_words(text)
+            if parsed:
+                return parsed
+        except Exception:
+            pass
+
+    return []
+
+
+async def process_subtitle_extraction(
+    job: JobRecord,
+    url: str,
+    words_per_cue: int = 2,
+    title: Optional[str] = None,
+) -> None:
+    adapter = detect_platform(url)
+    job.status = "downloading"
+    job.progress = 10.0
+    job.message = f"Checking existing subtitles on {adapter.name}..."
+
+    words = await asyncio.to_thread(_try_extract_platform_subtitles, job.work_dir, url)
+
+    if not words:
+        # Fallback: download audio and transcribe word timestamps with Whisper
+        job.progress = 25.0
+        job.message = "No subtitles found; downloading audio for Whisper transcription..."
+
+        audio_tmpl = str(job.work_dir / "sub_audio.%(ext)s")
+
+        def _download_audio() -> None:
+            import yt_dlp
+
+            opts: Dict[str, Any] = {
+                "quiet": True,
+                "no_warnings": True,
+                "noplaylist": True,
+                "format": "bestaudio/best",
+                "outtmpl": audio_tmpl,
+                "max_filesize": settings.max_file_size_bytes,
+                "extractor_args": {
+                    "youtube": {
+                        "player_client": ["android_vr", "tv", "web"],
+                    }
+                },
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([url])
+
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(_download_audio),
+                timeout=settings.PROCESS_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            raise RuntimeError(_friendly_ytdlp_error(str(exc), adapter.name))
+
+        audio_files = [
+            p for p in job.work_dir.iterdir()
+            if p.is_file() and p.name.startswith("sub_audio") and not p.name.endswith(".part")
+        ]
+        if not audio_files:
+            raise RuntimeError("Could not download audio for subtitle generation.")
+
+        wav_path = job.work_dir / "sub_audio.wav"
+        rc, _, err = await run_command_capture(
+            [
+                "ffmpeg", "-y",
+                "-i", str(audio_files[0]),
+                "-vn", "-ac", "1", "-ar", "16000",
+                "-f", "wav",
+                str(wav_path),
+            ],
+            timeout=180,
+        )
+        if rc != 0 or not wav_path.exists():
+            raise RuntimeError(f"FFmpeg audio prep failed: {err.decode('utf-8', errors='ignore')[-180:]}")
+
+        job.status = "processing"
+        job.progress = 55.0
+        job.message = "Transcribing word-level subtitles with Whisper..."
+
+        def _transcribe_words() -> List[Dict[str, Any]]:
+            model = _get_whisper_model()
+            segs, info = model.transcribe(
+                str(wav_path),
+                beam_size=1,
+                best_of=1,
+                word_timestamps=True,
+                vad_filter=True,
+            )
+            dur_ref = float(getattr(info, "duration", 1.0) or 1.0)
+            out_words: List[Dict[str, Any]] = []
+            for s in segs:
+                if s.words:
+                    for w in s.words:
+                        tok = w.word.strip()
+                        if tok:
+                            out_words.append({
+                                "word": tok,
+                                "start": float(w.start),
+                                "end": float(w.end),
+                            })
+                else:
+                    tokens = s.text.strip().split()
+                    if tokens:
+                        span = max(0.2, float(s.end) - float(s.start))
+                        step = span / len(tokens)
+                        for idx, tok in enumerate(tokens):
+                            out_words.append({
+                                "word": tok,
+                                "start": float(s.start) + idx * step,
+                                "end": float(s.start) + (idx + 1) * step,
+                            })
+                pct = 55.0 + min(38.0, (float(s.end) / max(1.0, dur_ref)) * 38.0)
+                job.progress = round(pct, 1)
+                job.message = f"Transcribing subtitles ({int(s.end)}s / {int(dur_ref)}s)..."
+            return out_words
+
+        words = await asyncio.to_thread(_transcribe_words)
+
+    if not words:
+        raise RuntimeError("No speech or subtitles could be extracted from this video.")
+
+    job.status = "processing"
+    job.progress = 95.0
+    job.message = f"Formatting SRT ({words_per_cue} word{'s' if words_per_cue > 1 else ''} per cue)..."
+
+    srt_content = build_srt_from_words(words, words_per_cue=words_per_cue)
+    out_file = job.work_dir / "subtitles.srt"
+    out_file.write_text(srt_content, encoding="utf-8")
+
+    resolved_title = (title or "").strip() or get_cached_title(url) or "clipora_subtitles"
+    download_manager.finalize_job(
+        job,
+        out_file,
+        f"{sanitize_filename(resolved_title)}_{words_per_cue}w.srt",
+        "SRT subtitles ready",
+    )

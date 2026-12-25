@@ -101,6 +101,19 @@ export async function startAudioDownload(
   return handleResponse<{ job_id: string }>(res);
 }
 
+export async function startSubtitleDownload(
+  url: string,
+  words_per_cue: 1 | 2 | 3,
+  title?: string
+): Promise<{ job_id: string }> {
+  const res = await fetch(`${API_BASE}/subtitles`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, words_per_cue, title }),
+  });
+  return handleResponse<{ job_id: string }>(res);
+}
+
 export async function convertVideoFile(
   file: File,
   targetFormat: 'mp4' | 'webm' | 'mp3' | 'wav'
