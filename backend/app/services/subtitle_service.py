@@ -214,17 +214,20 @@ def _try_extract_platform_subtitles(work_dir: Path, url: str) -> List[Dict[str, 
 async def _transcribe_file_to_words(
     job: JobRecord,
     media_path: Path,
+    model_size: Optional[str] = None,
+    language: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     wav_path = job.work_dir / "transcribe_audio.wav"
     job.status = "processing"
     job.progress = 20.0
-    job.message = "Extracting audio track with FFmpeg..."
+    job.message = "Cleaning & extracting speech audio with FFmpeg..."
 
     rc, _, err = await run_command_capture(
         [
             "ffmpeg", "-y",
             "-i", str(media_path),
             "-vn", "-ac", "1", "-ar", "16000",
+            "-af", "highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11",
             "-f", "wav",
             str(wav_path),
         ],
@@ -233,18 +236,26 @@ async def _transcribe_file_to_words(
     if rc != 0 or not wav_path.exists():
         raise RuntimeError(f"FFmpeg audio prep failed: {err.decode('utf-8', errors='ignore')[-180:]}")
 
+    clean_lang = (language or "").strip().lower() or None
+    chosen_model = (model_size or "").strip().lower() or settings.WHISPER_MODEL
     job.progress = 40.0
-    job.message = "Transcribing word-level subtitles with Whisper..."
+    job.message = f"Transcribing with Whisper ({chosen_model})..."
 
     def _transcribe_words() -> List[Dict[str, Any]]:
-        model = _get_whisper_model()
-        segs, info = model.transcribe(
-            str(wav_path),
-            beam_size=1,
-            best_of=1,
-            word_timestamps=True,
-            vad_filter=True,
-        )
+        model = _get_whisper_model(chosen_model)
+        transcribe_kwargs: Dict[str, Any] = {
+            "beam_size": 5,
+            "best_of": 5,
+            "temperature": 0.0,
+            "condition_on_previous_text": True,
+            "word_timestamps": True,
+            "vad_filter": True,
+            "vad_parameters": {"min_silence_duration_ms": 400},
+            "initial_prompt": "Accurate verbatim transcription with proper punctuation and capitalization.",
+        }
+        if clean_lang and clean_lang != "auto":
+            transcribe_kwargs["language"] = clean_lang
+        segs, info = model.transcribe(str(wav_path), **transcribe_kwargs)
         dur_ref = float(getattr(info, "duration", 1.0) or 1.0)
         out_words: List[Dict[str, Any]] = []
         for s in segs:
@@ -284,9 +295,16 @@ async def process_local_subtitle_transcription(
     input_path: Path,
     words_per_cue: int = 2,
     original_stem: str = "clipora_subtitles",
+    model_size: Optional[str] = None,
+    language: Optional[str] = None,
 ) -> None:
     try:
-        words = await _transcribe_file_to_words(job, input_path)
+        words = await _transcribe_file_to_words(
+            job,
+            input_path,
+            model_size=model_size,
+            language=language,
+        )
     finally:
         input_path.unlink(missing_ok=True)
 
@@ -314,6 +332,8 @@ async def process_subtitle_extraction(
     url: str,
     words_per_cue: int = 2,
     title: Optional[str] = None,
+    model_size: Optional[str] = None,
+    language: Optional[str] = None,
 ) -> None:
     adapter = detect_platform(url)
     job.status = "downloading"
@@ -364,7 +384,12 @@ async def process_subtitle_extraction(
             raise RuntimeError("Could not download audio for subtitle generation.")
 
         try:
-            words = await _transcribe_file_to_words(job, audio_files[0])
+            words = await _transcribe_file_to_words(
+                job,
+                audio_files[0],
+                model_size=model_size,
+                language=language,
+            )
         finally:
             for af in audio_files:
                 af.unlink(missing_ok=True)

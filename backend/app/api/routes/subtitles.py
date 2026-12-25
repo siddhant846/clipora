@@ -46,6 +46,8 @@ async def start_subtitle_download(payload: SubtitleRequest, request: Request) ->
 async def transcribe_to_srt(
     request: Request,
     words_per_cue: int = Form(2),
+    model_size: str = Form("small"),
+    language: Optional[str] = Form(None),
     url: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
 ) -> JobCreatedResponse:
@@ -55,6 +57,11 @@ async def transcribe_to_srt(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="words_per_cue must be 1, 2, or 3.",
+        )
+    if model_size not in ("tiny", "base", "small", "medium"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="model_size must be tiny, base, small, or medium.",
         )
 
     if file is not None and file.filename:
@@ -92,7 +99,9 @@ async def transcribe_to_srt(
         stem = Path(filename).stem or "clipora_subtitles"
         download_manager.launch(
             job,
-            process_local_subtitle_transcription(job, input_path, words_per_cue, stem),
+            process_local_subtitle_transcription(
+                job, input_path, words_per_cue, stem, model_size=model_size, language=language
+            ),
         )
         return JobCreatedResponse(
             job_id=job.job_id,
@@ -108,7 +117,9 @@ async def transcribe_to_srt(
         job = download_manager.create_job("Queued SRT transcription from link...")
         download_manager.launch(
             job,
-            process_subtitle_extraction(job, clean_url, words_per_cue, None),
+            process_subtitle_extraction(
+                job, clean_url, words_per_cue, None, model_size=model_size, language=language
+            ),
         )
         return JobCreatedResponse(
             job_id=job.job_id,

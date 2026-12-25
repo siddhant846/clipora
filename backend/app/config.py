@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     RATE_LIMIT_REQUESTS: int = 30
     RATE_LIMIT_WINDOW_SECONDS: int = 60
 
+    WHISPER_MODEL: str = "base"
+
     BASE_DIR: Path = Path(__file__).resolve().parent.parent
     TEMP_DIR: Path = BASE_DIR / "app" / "temp"
 

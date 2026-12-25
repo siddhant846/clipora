@@ -13,4 +13,6 @@ services:
         value: "250"
       - key: MAX_CONCURRENT_JOBS
         value: "2"
+      - key: WHISPER_MODEL
+        value: "base"
 

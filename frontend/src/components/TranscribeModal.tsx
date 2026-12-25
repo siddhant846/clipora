@@ -37,6 +37,8 @@ export function TranscribeModal({
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState('');
   const [wordsPerCue, setWordsPerCue] = useState<1 | 2 | 3>(2);
+  const [modelSize, setModelSize] = useState<'base' | 'small' | 'medium'>('small');
+  const [language, setLanguage] = useState<string>('auto');
   const [job, setJob] = useState<JobStatusResponse | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -60,6 +62,8 @@ export function TranscribeModal({
         file: mode === 'file' ? file || undefined : undefined,
         url: mode === 'url' ? url.trim() : undefined,
         words_per_cue: wordsPerCue,
+        model_size: modelSize,
+        language,
       });
       const done = await pollJobUntilDone(job_id, setJob);
       if (done.download_url) {
@@ -172,6 +176,46 @@ export function TranscribeModal({
           </div>
         )}
 
+        {/* Language & Accuracy selectors */}
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-[#A0A7B5]">
+              Spoken Language
+            </label>
+            <select
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+              disabled={busy}
+              className="w-full rounded-xl border border-[#262C38] bg-[#11151D] px-3 py-2 text-xs text-white focus:border-[#7657FF] focus:outline-none"
+            >
+              <option value="auto">Auto-detect</option>
+              <option value="en">English</option>
+              <option value="hi">Hindi</option>
+              <option value="es">Spanish</option>
+              <option value="fr">French</option>
+              <option value="de">German</option>
+              <option value="pt">Portuguese</option>
+              <option value="ja">Japanese</option>
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-[#A0A7B5]">
+              Accuracy Model
+            </label>
+            <select
+              value={modelSize}
+              onChange={(e) => setModelSize(e.target.value as 'base' | 'small' | 'medium')}
+              disabled={busy}
+              className="w-full rounded-xl border border-[#262C38] bg-[#11151D] px-3 py-2 text-xs text-white focus:border-[#7657FF] focus:outline-none"
+            >
+              <option value="base">Fast (base)</option>
+              <option value="small">High (small — Recommended)</option>
+              <option value="medium">Best (medium — Slower)</option>
+            </select>
+          </div>
+        </div>
+
         {/* Words per SRT line selector */}
         <div className="space-y-1.5">
           <label className="block text-xs font-medium text-[#A0A7B5]">
@@ -242,3 +286,4 @@ export function TranscribeModal({
     </div>
   );
 }
+

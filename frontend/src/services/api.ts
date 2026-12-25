@@ -118,9 +118,13 @@ export async function startTranscribeJob(payload: {
   file?: File;
   url?: string;
   words_per_cue: 1 | 2 | 3;
+  model_size?: 'base' | 'small' | 'medium';
+  language?: string;
 }): Promise<{ job_id: string }> {
   const form = new FormData();
   form.append('words_per_cue', String(payload.words_per_cue));
+  if (payload.model_size) form.append('model_size', payload.model_size);
+  if (payload.language && payload.language !== 'auto') form.append('language', payload.language);
   if (payload.file) form.append('file', payload.file);
   if (payload.url) form.append('url', payload.url);
   const res = await fetch(`${API_BASE}/transcribe`, {

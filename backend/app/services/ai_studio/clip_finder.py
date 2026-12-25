@@ -9,27 +9,31 @@ import wave
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from app.config import settings
 from app.utils.subproc import run_command_capture
 
 if TYPE_CHECKING:
     from app.services.download_manager import JobRecord
 
-_WHISPER_MODEL = None
+_WHISPER_MODELS: Dict[str, Any] = {}
+ALLOWED_WHISPER_MODELS = {"tiny", "base", "small", "medium"}
 
 
-def _get_whisper_model():
-    global _WHISPER_MODEL
-    if _WHISPER_MODEL is None:
+def _get_whisper_model(model_name: Optional[str] = None):
+    chosen = (model_name or settings.WHISPER_MODEL or "base").strip().lower()
+    if chosen not in ALLOWED_WHISPER_MODELS:
+        chosen = "base"
+    if chosen not in _WHISPER_MODELS:
         from faster_whisper import WhisperModel
 
         threads = min(8, os.cpu_count() or 4)
-        _WHISPER_MODEL = WhisperModel(
-            "tiny",
+        _WHISPER_MODELS[chosen] = WhisperModel(
+            chosen,
             device="cpu",
             compute_type="int8",
             cpu_threads=threads,
         )
-    return _WHISPER_MODEL
+    return _WHISPER_MODELS[chosen]
 
 
 def _compute_audio_energy_per_sec(wav_path: Path) -> List[float]:
@@ -157,6 +161,7 @@ async def analyze_video_for_clips(
             "ffmpeg", "-y",
             "-i", str(video_path),
             "-vn", "-ac", "1", "-ar", "16000",
+            "-af", "highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11",
             "-f", "wav",
             str(wav_path),
         ],
@@ -176,13 +181,17 @@ async def analyze_video_for_clips(
     import asyncio
 
     def _transcribe():
-        model = _get_whisper_model()
+        model = _get_whisper_model(settings.WHISPER_MODEL)
         segs, info = model.transcribe(
             str(wav_path),
-            beam_size=1,
-            best_of=1,
+            beam_size=5,
+            best_of=5,
+            temperature=0.0,
+            condition_on_previous_text=True,
             word_timestamps=True,
             vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 400},
+            initial_prompt="Accurate verbatim transcription with proper punctuation and capitalization.",
         )
         dur_ref = float(getattr(info, "duration", total_duration) or total_duration or 1.0)
         parsed_segs = []
