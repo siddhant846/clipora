@@ -28,9 +28,7 @@ export function Navbar({
   const navLinks = [
     { label: 'Home', href: '#home' },
     { label: 'AI Studio', href: '#ai-studio', highlight: true },
-    { label: 'How It Works', href: '#how-it-works' },
-    { label: 'Supported Platforms', href: '#platforms' },
-    { label: 'Features', href: '#features' },
+    { label: 'Platforms', href: '#platforms' },
     { label: 'FAQ', href: '#faq' },
   ];
 
@@ -46,7 +44,7 @@ export function Navbar({
           </span>
         </a>
 
-        <nav className="hidden md:flex items-center gap-5 text-sm text-[#A0A7B5]">
+        <nav className="hidden md:flex items-center gap-4 lg:gap-5 text-sm text-[#A0A7B5] whitespace-nowrap">
           {navLinks.map((link) => (
             <a
               key={link.href}
@@ -61,16 +59,16 @@ export function Navbar({
               {link.label}
             </a>
           ))}
-        </nav>
-
-        <div className="hidden md:flex items-center gap-2">
           <button
             type="button"
             onClick={onOpenTranscribe}
-            className="rounded-lg border border-[#26D9C3]/35 bg-[#26D9C3]/10 px-3 py-1.5 text-xs font-semibold text-[#26D9C3] hover:bg-[#26D9C3]/20 transition-colors"
+            className="hover:text-[#26D9C3] font-medium text-white/90 transition-colors"
           >
             Transcribe
           </button>
+        </nav>
+
+        <div className="hidden md:flex items-center gap-2 shrink-0 whitespace-nowrap">
           <button
             type="button"
             onClick={onOpenConverter}

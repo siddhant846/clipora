@@ -1,5 +1,14 @@
 import { motion } from 'framer-motion';
-import { Globe, PlaySquare, Radio, ShieldCheck, Video } from 'lucide-react';
+import {
+  FileText,
+  Globe,
+  PlaySquare,
+  Radio,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Video,
+} from 'lucide-react';
 import { URLInput } from './URLInput';
 
 interface HeroProps {
@@ -8,6 +17,8 @@ interface HeroProps {
   onAnalyze: (targetUrl?: string) => void;
   isAnalyzing: boolean;
   error: string | null;
+  onOpenTranscribe: () => void;
+  onOpenConverter: () => void;
 }
 
 const QUICK_PLATFORMS = [
@@ -25,6 +36,8 @@ export function Hero({
   onAnalyze,
   isAnalyzing,
   error,
+  onOpenTranscribe,
+  onOpenConverter,
 }: HeroProps) {
   return (
     <section id="home" className="relative overflow-hidden pt-16 pb-12 sm:pt-24 sm:pb-16">
@@ -80,6 +93,54 @@ export function Hero({
             isAnalyzing={isAnalyzing}
             error={error}
           />
+        </motion.div>
+
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, delay: 0.2 }}
+          className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-3xl mx-auto text-left"
+        >
+          <button
+            type="button"
+            onClick={onOpenTranscribe}
+            className="group flex items-center gap-3 rounded-2xl border border-[#26D9C3]/35 bg-[#171C26]/90 px-4 py-3.5 hover:border-[#26D9C3] hover:bg-[#1B2230] transition-all"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#26D9C3]/15 text-[#26D9C3] group-hover:scale-105 transition-transform">
+              <FileText className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-white">Transcribe to SRT</p>
+              <p className="text-xs text-[#A0A7B5] truncate">Upload file or link (1/2/3 words)</p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenConverter}
+            className="group flex items-center gap-3 rounded-2xl border border-[#262C38] bg-[#171C26]/90 px-4 py-3.5 hover:border-[#7657FF]/60 hover:bg-[#1B2230] transition-all"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7657FF]/15 text-[#A78BFA] group-hover:scale-105 transition-transform">
+              <RefreshCw className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-white">Video Converter</p>
+              <p className="text-xs text-[#A0A7B5] truncate">MP4, WebM, MP3, WAV</p>
+            </div>
+          </button>
+
+          <a
+            href="#ai-studio"
+            className="group flex items-center gap-3 rounded-2xl border border-[#262C38] bg-[#171C26]/90 px-4 py-3.5 hover:border-[#7657FF]/60 hover:bg-[#1B2230] transition-all"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#7657FF]/25 to-[#26D9C3]/20 text-[#C4B5FD] group-hover:scale-105 transition-transform">
+              <Sparkles className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-white">AI Shorts Studio</p>
+              <p className="text-xs text-[#A0A7B5] truncate">9:16 clips &amp; animated captions</p>
+            </div>
+          </a>
         </motion.div>
 
         <motion.div

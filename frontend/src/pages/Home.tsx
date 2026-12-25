@@ -170,6 +170,8 @@ export function Home() {
           onAnalyze={handleAnalyze}
           isAnalyzing={isAnalyzing}
           error={analyzeError}
+          onOpenTranscribe={() => setTranscribeOpen(true)}
+          onOpenConverter={() => setConverterOpen(true)}
         />
 
         {(isAnalyzing || analysis) && (
