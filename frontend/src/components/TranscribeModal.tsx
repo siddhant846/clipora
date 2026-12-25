@@ -37,7 +37,7 @@ export function TranscribeModal({
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState('');
   const [wordsPerCue, setWordsPerCue] = useState<1 | 2 | 3>(2);
-  const [modelSize, setModelSize] = useState<'base' | 'small' | 'medium'>('small');
+  const [modelSize, setModelSize] = useState<'tiny' | 'base' | 'small' | 'medium'>('base');
   const [language, setLanguage] = useState<string>('auto');
   const [job, setJob] = useState<JobStatusResponse | null>(null);
   const [busy, setBusy] = useState(false);
@@ -205,13 +205,14 @@ export function TranscribeModal({
             </label>
             <select
               value={modelSize}
-              onChange={(e) => setModelSize(e.target.value as 'base' | 'small' | 'medium')}
+              onChange={(e) => setModelSize(e.target.value as 'tiny' | 'base' | 'small' | 'medium')}
               disabled={busy}
               className="w-full rounded-xl border border-[#262C38] bg-[#11151D] px-3 py-2 text-xs text-white focus:border-[#7657FF] focus:outline-none"
             >
-              <option value="base">Fast (base)</option>
-              <option value="small">High (small — Recommended)</option>
-              <option value="medium">Best (medium — Slower)</option>
+              <option value="tiny">Ultra-Fast (tiny)</option>
+              <option value="base">Balanced (base — Recommended)</option>
+              <option value="small">High (small — Best Local)</option>
+              <option value="medium">Max (medium — Local Only)</option>
             </select>
           </div>
         </div>

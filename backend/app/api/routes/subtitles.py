@@ -46,7 +46,7 @@ async def start_subtitle_download(payload: SubtitleRequest, request: Request) ->
 async def transcribe_to_srt(
     request: Request,
     words_per_cue: int = Form(2),
-    model_size: str = Form("small"),
+    model_size: str = Form("base"),
     language: Optional[str] = Form(None),
     url: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),

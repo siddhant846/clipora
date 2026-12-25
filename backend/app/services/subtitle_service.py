@@ -243,46 +243,56 @@ async def _transcribe_file_to_words(
 
     def _transcribe_words() -> List[Dict[str, Any]]:
         model = _get_whisper_model(chosen_model)
-        transcribe_kwargs: Dict[str, Any] = {
-            "beam_size": 5,
-            "best_of": 5,
-            "temperature": 0.0,
-            "condition_on_previous_text": True,
-            "word_timestamps": True,
-            "vad_filter": True,
-            "vad_parameters": {"min_silence_duration_ms": 400},
-            "initial_prompt": "Accurate verbatim transcription with proper punctuation and capitalization.",
-        }
-        if clean_lang and clean_lang != "auto":
-            transcribe_kwargs["language"] = clean_lang
-        segs, info = model.transcribe(str(wav_path), **transcribe_kwargs)
-        dur_ref = float(getattr(info, "duration", 1.0) or 1.0)
-        out_words: List[Dict[str, Any]] = []
-        for s in segs:
-            if s.words:
-                for w in s.words:
-                    tok = w.word.strip()
-                    if tok:
-                        out_words.append({
-                            "word": tok,
-                            "start": float(w.start),
-                            "end": float(w.end),
-                        })
-            else:
-                tokens = s.text.strip().split()
-                if tokens:
-                    span = max(0.2, float(s.end) - float(s.start))
-                    step = span / len(tokens)
-                    for idx, tok in enumerate(tokens):
-                        out_words.append({
-                            "word": tok,
-                            "start": float(s.start) + idx * step,
-                            "end": float(s.start) + (idx + 1) * step,
-                        })
-            pct = 40.0 + min(52.0, (float(s.end) / max(1.0, dur_ref)) * 52.0)
-            job.progress = round(pct, 1)
-            job.message = f"Transcribing subtitles ({int(s.end)}s / {int(dur_ref)}s)..."
-        return out_words
+        beam = 5 if chosen_model in ("small", "medium") else 3
+
+        def _run_pass(use_vad: bool) -> List[Dict[str, Any]]:
+            transcribe_kwargs: Dict[str, Any] = {
+                "beam_size": beam,
+                "best_of": beam,
+                "temperature": 0.0,
+                "condition_on_previous_text": True,
+                "word_timestamps": True,
+                "vad_filter": use_vad,
+                "initial_prompt": "Accurate verbatim transcription with proper punctuation and capitalization.",
+            }
+            if use_vad:
+                transcribe_kwargs["vad_parameters"] = {"min_silence_duration_ms": 400}
+            if clean_lang and clean_lang != "auto":
+                transcribe_kwargs["language"] = clean_lang
+            segs, info = model.transcribe(str(wav_path), **transcribe_kwargs)
+            dur_ref = float(getattr(info, "duration", 1.0) or 1.0)
+            out_words: List[Dict[str, Any]] = []
+            for s in segs:
+                if s.words:
+                    for w in s.words:
+                        tok = w.word.strip()
+                        if tok:
+                            out_words.append({
+                                "word": tok,
+                                "start": float(w.start),
+                                "end": float(w.end),
+                            })
+                else:
+                    tokens = s.text.strip().split()
+                    if tokens:
+                        span = max(0.2, float(s.end) - float(s.start))
+                        step = span / len(tokens)
+                        for idx, tok in enumerate(tokens):
+                            out_words.append({
+                                "word": tok,
+                                "start": float(s.start) + idx * step,
+                                "end": float(s.start) + (idx + 1) * step,
+                            })
+                pct = 40.0 + min(52.0, (float(s.end) / max(1.0, dur_ref)) * 52.0)
+                job.progress = round(pct, 1)
+                job.message = f"Transcribing subtitles ({int(s.end)}s / {int(dur_ref)}s)..."
+            return out_words
+
+        words_out = _run_pass(use_vad=True)
+        if not words_out:
+            job.message = "Retrying transcription without silence filter..."
+            words_out = _run_pass(use_vad=False)
+        return words_out
 
     try:
         return await asyncio.to_thread(_transcribe_words)

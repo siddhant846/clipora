@@ -118,7 +118,7 @@ export async function startTranscribeJob(payload: {
   file?: File;
   url?: string;
   words_per_cue: 1 | 2 | 3;
-  model_size?: 'base' | 'small' | 'medium';
+  model_size?: 'tiny' | 'base' | 'small' | 'medium';
   language?: string;
 }): Promise<{ job_id: string }> {
   const form = new FormData();
