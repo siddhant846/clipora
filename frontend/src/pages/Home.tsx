@@ -23,6 +23,7 @@ import { BatchQueueModal } from '../components/BatchQueueModal';
 import { HistoryDrawer } from '../components/HistoryDrawer';
 import { ConverterModal } from '../components/ConverterModal';
 import { SettingsModal } from '../components/SettingsModal';
+import { TranscribeModal } from '../components/TranscribeModal';
 
 const HISTORY_KEY = 'clipora_download_history';
 
@@ -47,6 +48,7 @@ export function Home() {
   const [batchOpen, setBatchOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
+  const [transcribeOpen, setTranscribeOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customDownloadPath, setCustomDownloadPath] = useState<string | null>(null);
 
@@ -157,6 +159,7 @@ export function Home() {
         onOpenHistory={() => setHistoryOpen(true)}
         onOpenBatch={() => setBatchOpen(true)}
         onOpenConverter={() => setConverterOpen(true)}
+        onOpenTranscribe={() => setTranscribeOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -234,6 +237,13 @@ export function Home() {
         isOpen={converterOpen}
         onClose={() => setConverterOpen(false)}
         onNotify={notify}
+      />
+
+      <TranscribeModal
+        isOpen={transcribeOpen}
+        onClose={() => setTranscribeOpen(false)}
+        onNotify={notify}
+        onRecordHistory={handleRecordHistory}
       />
 
       <SettingsModal

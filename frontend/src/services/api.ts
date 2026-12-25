@@ -114,6 +114,22 @@ export async function startSubtitleDownload(
   return handleResponse<{ job_id: string }>(res);
 }
 
+export async function startTranscribeJob(payload: {
+  file?: File;
+  url?: string;
+  words_per_cue: 1 | 2 | 3;
+}): Promise<{ job_id: string }> {
+  const form = new FormData();
+  form.append('words_per_cue', String(payload.words_per_cue));
+  if (payload.file) form.append('file', payload.file);
+  if (payload.url) form.append('url', payload.url);
+  const res = await fetch(`${API_BASE}/transcribe`, {
+    method: 'POST',
+    body: form,
+  });
+  return handleResponse<{ job_id: string }>(res);
+}
+
 export async function convertVideoFile(
   file: File,
   targetFormat: 'mp4' | 'webm' | 'mp3' | 'wav'

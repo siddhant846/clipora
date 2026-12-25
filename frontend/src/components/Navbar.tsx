@@ -9,6 +9,7 @@ interface NavbarProps {
   onOpenHistory: () => void;
   onOpenBatch: () => void;
   onOpenConverter: () => void;
+  onOpenTranscribe: () => void;
   onOpenSettings: () => void;
 }
 
@@ -19,6 +20,7 @@ export function Navbar({
   onOpenHistory,
   onOpenBatch,
   onOpenConverter,
+  onOpenTranscribe,
   onOpenSettings,
 }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -62,6 +64,13 @@ export function Navbar({
         </nav>
 
         <div className="hidden md:flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenTranscribe}
+            className="rounded-lg border border-[#26D9C3]/35 bg-[#26D9C3]/10 px-3 py-1.5 text-xs font-semibold text-[#26D9C3] hover:bg-[#26D9C3]/20 transition-colors"
+          >
+            Transcribe
+          </button>
           <button
             type="button"
             onClick={onOpenConverter}
@@ -135,6 +144,16 @@ export function Navbar({
             ))}
           </div>
           <div className="flex flex-wrap gap-2 pt-2 border-t border-[#262C38]">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                onOpenTranscribe();
+              }}
+              className="flex-1 rounded-lg border border-[#26D9C3]/40 bg-[#26D9C3]/10 px-3 py-2 text-xs font-semibold text-[#26D9C3]"
+            >
+              Transcribe
+            </button>
             <button
               type="button"
               onClick={() => {

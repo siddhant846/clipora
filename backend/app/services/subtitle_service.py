@@ -211,6 +211,104 @@ def _try_extract_platform_subtitles(work_dir: Path, url: str) -> List[Dict[str, 
     return []
 
 
+async def _transcribe_file_to_words(
+    job: JobRecord,
+    media_path: Path,
+) -> List[Dict[str, Any]]:
+    wav_path = job.work_dir / "transcribe_audio.wav"
+    job.status = "processing"
+    job.progress = 20.0
+    job.message = "Extracting audio track with FFmpeg..."
+
+    rc, _, err = await run_command_capture(
+        [
+            "ffmpeg", "-y",
+            "-i", str(media_path),
+            "-vn", "-ac", "1", "-ar", "16000",
+            "-f", "wav",
+            str(wav_path),
+        ],
+        timeout=180,
+    )
+    if rc != 0 or not wav_path.exists():
+        raise RuntimeError(f"FFmpeg audio prep failed: {err.decode('utf-8', errors='ignore')[-180:]}")
+
+    job.progress = 40.0
+    job.message = "Transcribing word-level subtitles with Whisper..."
+
+    def _transcribe_words() -> List[Dict[str, Any]]:
+        model = _get_whisper_model()
+        segs, info = model.transcribe(
+            str(wav_path),
+            beam_size=1,
+            best_of=1,
+            word_timestamps=True,
+            vad_filter=True,
+        )
+        dur_ref = float(getattr(info, "duration", 1.0) or 1.0)
+        out_words: List[Dict[str, Any]] = []
+        for s in segs:
+            if s.words:
+                for w in s.words:
+                    tok = w.word.strip()
+                    if tok:
+                        out_words.append({
+                            "word": tok,
+                            "start": float(w.start),
+                            "end": float(w.end),
+                        })
+            else:
+                tokens = s.text.strip().split()
+                if tokens:
+                    span = max(0.2, float(s.end) - float(s.start))
+                    step = span / len(tokens)
+                    for idx, tok in enumerate(tokens):
+                        out_words.append({
+                            "word": tok,
+                            "start": float(s.start) + idx * step,
+                            "end": float(s.start) + (idx + 1) * step,
+                        })
+            pct = 40.0 + min(52.0, (float(s.end) / max(1.0, dur_ref)) * 52.0)
+            job.progress = round(pct, 1)
+            job.message = f"Transcribing subtitles ({int(s.end)}s / {int(dur_ref)}s)..."
+        return out_words
+
+    try:
+        return await asyncio.to_thread(_transcribe_words)
+    finally:
+        wav_path.unlink(missing_ok=True)
+
+
+async def process_local_subtitle_transcription(
+    job: JobRecord,
+    input_path: Path,
+    words_per_cue: int = 2,
+    original_stem: str = "clipora_subtitles",
+) -> None:
+    try:
+        words = await _transcribe_file_to_words(job, input_path)
+    finally:
+        input_path.unlink(missing_ok=True)
+
+    if not words:
+        raise RuntimeError("No speech could be detected in this file.")
+
+    job.status = "processing"
+    job.progress = 95.0
+    job.message = f"Formatting SRT ({words_per_cue} word{'s' if words_per_cue > 1 else ''} per cue)..."
+
+    srt_content = build_srt_from_words(words, words_per_cue=words_per_cue)
+    out_file = job.work_dir / "subtitles.srt"
+    out_file.write_text(srt_content, encoding="utf-8")
+
+    download_manager.finalize_job(
+        job,
+        out_file,
+        f"{sanitize_filename(original_stem)}_{words_per_cue}w.srt",
+        "SRT subtitles ready",
+    )
+
+
 async def process_subtitle_extraction(
     job: JobRecord,
     url: str,
@@ -226,7 +324,7 @@ async def process_subtitle_extraction(
 
     if not words:
         # Fallback: download audio and transcribe word timestamps with Whisper
-        job.progress = 25.0
+        job.progress = 20.0
         job.message = "No subtitles found; downloading audio for Whisper transcription..."
 
         audio_tmpl = str(job.work_dir / "sub_audio.%(ext)s")
@@ -265,62 +363,11 @@ async def process_subtitle_extraction(
         if not audio_files:
             raise RuntimeError("Could not download audio for subtitle generation.")
 
-        wav_path = job.work_dir / "sub_audio.wav"
-        rc, _, err = await run_command_capture(
-            [
-                "ffmpeg", "-y",
-                "-i", str(audio_files[0]),
-                "-vn", "-ac", "1", "-ar", "16000",
-                "-f", "wav",
-                str(wav_path),
-            ],
-            timeout=180,
-        )
-        if rc != 0 or not wav_path.exists():
-            raise RuntimeError(f"FFmpeg audio prep failed: {err.decode('utf-8', errors='ignore')[-180:]}")
-
-        job.status = "processing"
-        job.progress = 55.0
-        job.message = "Transcribing word-level subtitles with Whisper..."
-
-        def _transcribe_words() -> List[Dict[str, Any]]:
-            model = _get_whisper_model()
-            segs, info = model.transcribe(
-                str(wav_path),
-                beam_size=1,
-                best_of=1,
-                word_timestamps=True,
-                vad_filter=True,
-            )
-            dur_ref = float(getattr(info, "duration", 1.0) or 1.0)
-            out_words: List[Dict[str, Any]] = []
-            for s in segs:
-                if s.words:
-                    for w in s.words:
-                        tok = w.word.strip()
-                        if tok:
-                            out_words.append({
-                                "word": tok,
-                                "start": float(w.start),
-                                "end": float(w.end),
-                            })
-                else:
-                    tokens = s.text.strip().split()
-                    if tokens:
-                        span = max(0.2, float(s.end) - float(s.start))
-                        step = span / len(tokens)
-                        for idx, tok in enumerate(tokens):
-                            out_words.append({
-                                "word": tok,
-                                "start": float(s.start) + idx * step,
-                                "end": float(s.start) + (idx + 1) * step,
-                            })
-                pct = 55.0 + min(38.0, (float(s.end) / max(1.0, dur_ref)) * 38.0)
-                job.progress = round(pct, 1)
-                job.message = f"Transcribing subtitles ({int(s.end)}s / {int(dur_ref)}s)..."
-            return out_words
-
-        words = await asyncio.to_thread(_transcribe_words)
+        try:
+            words = await _transcribe_file_to_words(job, audio_files[0])
+        finally:
+            for af in audio_files:
+                af.unlink(missing_ok=True)
 
     if not words:
         raise RuntimeError("No speech or subtitles could be extracted from this video.")
@@ -340,3 +387,4 @@ async def process_subtitle_extraction(
         f"{sanitize_filename(resolved_title)}_{words_per_cue}w.srt",
         "SRT subtitles ready",
     )
+

@@ -255,3 +255,21 @@ Hello world again
     assert parsed_json3[0]["start"] == pytest.approx(1.0)
     assert parsed_json3[1]["start"] == pytest.approx(1.5)
 
+
+def test_transcribe_endpoint_validation():
+    # Neither file nor url -> 400
+    missing = client.post("/api/transcribe", data={"words_per_cue": "2"})
+    assert missing.status_code == 400
+
+    # Invalid words_per_cue -> 400
+    bad_count = client.post("/api/transcribe", data={"words_per_cue": "5", "url": "https://vimeo.com/76979871"})
+    assert bad_count.status_code == 400
+
+    # Unsupported extension -> 400
+    bad_ext = client.post(
+        "/api/transcribe",
+        data={"words_per_cue": "2"},
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+    )
+    assert bad_ext.status_code == 400
+
