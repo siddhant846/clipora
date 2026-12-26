@@ -222,7 +222,8 @@ async def _transcribe_file_to_words(
             "ffmpeg", "-y",
             "-i", str(media_path),
             "-vn", "-ac", "1", "-ar", "16000",
-            "-af", "highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11",
+            "-af", "highpass=f=80,lowpass=f=7600",
+            "-c:a", "pcm_s16le",
             "-f", "wav",
             str(wav_path),
         ],
@@ -233,30 +234,37 @@ async def _transcribe_file_to_words(
 
     clean_lang = (language or "").strip().lower() or None
     chosen_model = (model_size or "").strip().lower() or settings.WHISPER_MODEL
-    job.progress = 40.0
+    job.progress = 38.0
     job.message = f"Transcribing with Whisper ({chosen_model})..."
 
     def _transcribe_words() -> List[Dict[str, Any]]:
         model = _get_whisper_model(chosen_model)
-        beam = 5 if chosen_model in ("small", "medium") else 3
+        # Fast CPU decoding: greedy for tiny/base (~2.5x faster), narrow beam for small/medium
+        beam = 2 if chosen_model in ("small", "medium") else 1
 
         def _run_pass(use_vad: bool) -> List[Dict[str, Any]]:
             transcribe_kwargs: Dict[str, Any] = {
                 "beam_size": beam,
                 "best_of": beam,
                 "temperature": 0.0,
-                "condition_on_previous_text": True,
+                "condition_on_previous_text": False,
+                "compression_ratio_threshold": 2.4,
+                "no_speech_threshold": 0.6,
                 "word_timestamps": True,
                 "vad_filter": use_vad,
                 "initial_prompt": "Accurate verbatim transcription with proper punctuation and capitalization.",
             }
             if use_vad:
-                transcribe_kwargs["vad_parameters"] = {"min_silence_duration_ms": 400}
+                transcribe_kwargs["vad_parameters"] = {
+                    "min_silence_duration_ms": 350,
+                    "speech_pad_ms": 200,
+                }
             if clean_lang and clean_lang != "auto":
                 transcribe_kwargs["language"] = clean_lang
             segs, info = model.transcribe(str(wav_path), **transcribe_kwargs)
             dur_ref = float(getattr(info, "duration", 1.0) or 1.0)
             out_words: List[Dict[str, Any]] = []
+            last_pct = 38.0
             for s in segs:
                 if s.words:
                     for w in s.words:
@@ -278,9 +286,11 @@ async def _transcribe_file_to_words(
                                 "start": float(s.start) + idx * step,
                                 "end": float(s.start) + (idx + 1) * step,
                             })
-                pct = 40.0 + min(52.0, (float(s.end) / max(1.0, dur_ref)) * 52.0)
-                job.progress = round(pct, 1)
-                job.message = f"Transcribing subtitles ({int(s.end)}s / {int(dur_ref)}s)..."
+                pct = round(38.0 + min(54.0, (float(s.end) / max(1.0, dur_ref)) * 54.0), 1)
+                if pct - last_pct >= 1.5:
+                    last_pct = pct
+                    job.progress = pct
+                    job.message = f"Transcribing subtitles ({int(s.end)}s / {int(dur_ref)}s)..."
             return out_words
 
         words_out = _run_pass(use_vad=True)
