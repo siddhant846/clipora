@@ -2,15 +2,21 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
+  Copy,
   Download,
   FileText,
   FileUp,
+  Image as ImageIcon,
   Info,
+  KeyRound,
   Loader2,
   Pause,
   Play,
   Repeat,
   ScanFace,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Type,
@@ -21,6 +27,7 @@ import {
   type AIAnalyzeResult,
   type AIClipSuggestion,
   type FaceTrackResult,
+  exportShortCover,
   generateViralShort,
   pollAIAnalysisUntilDone,
   pollJobUntilDone,
@@ -42,6 +49,16 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
   const [analysisJob, setAnalysisJob] = useState<JobStatusResponse | null>(null);
   const [result, setResult] = useState<AIAnalyzeResult | null>(null);
 
+  // AutoClip-inspired clip selection & optional BYOK LLM settings
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [minClipSec, setMinClipSec] = useState(15);
+  const [maxClipSec, setMaxClipSec] = useState(55);
+  const [minScore, setMinScore] = useState(0);
+  const [maxClips, setMaxClips] = useState(12);
+  const [llmApiKey, setLlmApiKey] = useState('');
+  const [llmBaseUrl, setLlmBaseUrl] = useState('https://api.openai.com/v1');
+  const [llmModel, setLlmModel] = useState('gpt-4o-mini');
+
   const [selectedClip, setSelectedClip] = useState<AIClipSuggestion | null>(null);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
 
@@ -49,7 +66,13 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
   const [startInput, setStartInput] = useState('00:00');
   const [endInput, setEndInput] = useState('00:30');
   const [editableTranscript, setEditableTranscript] = useState('');
+  const [editableHookTitle, setEditableHookTitle] = useState('');
   const [layout, setLayout] = useState<'auto_reframe' | 'split_blur' | 'pip_speaker'>('auto_reframe');
+
+  // Pro FFmpeg mastering options
+  const [audioMastering, setAudioMastering] = useState(true);
+  const [hookBannerEnabled, setHookBannerEnabled] = useState(false);
+  const [exportingCover, setExportingCover] = useState(false);
 
   // AI Captions styling
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
@@ -93,6 +116,7 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
     setStartInput(formatDuration(clip.start_time));
     setEndInput(formatDuration(clip.end_time));
     setEditableTranscript(clip.transcript);
+    setEditableHookTitle(clip.hook_title || clip.title);
     setCurrentTime(clip.start_time);
     setFaceTrack(null);
     if (videoRef.current) {
@@ -126,6 +150,13 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
       const { job_id } = await startAIStudioAnalysis({
         url: file ? undefined : url.trim(),
         file: file || undefined,
+        min_clip_sec: minClipSec,
+        max_clip_sec: maxClipSec,
+        min_score: minScore,
+        max_clips: maxClips,
+        llm_api_key: llmApiKey || undefined,
+        llm_base_url: llmBaseUrl || undefined,
+        llm_model: llmModel || undefined,
       });
       const data = await pollAIAnalysisUntilDone(job_id, setAnalysisJob);
       setResult(data);
@@ -340,10 +371,13 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
         position,
         words: selectedClip.words,
         transcript: editableTranscript,
-        clip_title: selectedClip.title,
+        clip_title: editableHookTitle || selectedClip.title,
         face_tracking_enabled: faceTrackingEnabled,
         manual_focus_x: faceTrackingEnabled ? null : manualFocusX,
         face_keyframes: faceTrackingEnabled && faceTrack ? faceTrack.keyframes : null,
+        audio_mastering: audioMastering,
+        hook_banner_enabled: hookBannerEnabled,
+        hook_banner_text: editableHookTitle || selectedClip.title,
       });
       const done = await pollJobUntilDone(job_id, setExportJob);
       if (done.download_url) {
@@ -387,7 +421,10 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
           position,
           words: clip.words,
           transcript: clip.transcript,
-          clip_title: clip.title,
+          clip_title: clip.hook_title || clip.title,
+          audio_mastering: audioMastering,
+          hook_banner_enabled: hookBannerEnabled,
+          hook_banner_text: clip.hook_title || clip.title,
         });
         const done = await pollJobUntilDone(job_id, (st) => {
           setExportJob({ ...st, message: `[${i + 1}/${targets.length}] ${st.message}` });
@@ -401,6 +438,43 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
     }
     setExporting(false);
     onNotify('success', `Finished exporting ${targets.length} Shorts!`);
+  };
+
+  const handleExportCover = async () => {
+    if (!result || !selectedClip || exportingCover) return;
+    const s = parseTimestamp(startInput) ?? selectedClip.start_time;
+    const e = parseTimestamp(endInput) ?? selectedClip.end_time;
+    setExportingCover(true);
+    try {
+      const savedRel = await exportShortCover({
+        session_id: result.session_id,
+        start_time: s,
+        end_time: e,
+        focus_x: activeFocusX,
+        clip_title: editableHookTitle || selectedClip.title,
+      });
+      onNotify(
+        'success',
+        savedRel ? `Cover saved to ${savedRel}` : '9:16 Cover image downloaded!'
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Cover export failed.');
+    } finally {
+      setExportingCover(false);
+    }
+  };
+
+  const handleCopyPostKit = async () => {
+    if (!selectedClip) return;
+    const title = editableHookTitle || selectedClip.title;
+    const desc = selectedClip.description || (selectedClip.hashtags?.join(' ') ?? '');
+    const copyText = `${title}\n\n${desc}`.trim();
+    try {
+      await navigator.clipboard.writeText(copyText);
+      onNotify('success', 'Copied title, caption & hashtags!');
+    } catch {
+      onNotify('error', 'Could not access clipboard.');
+    }
   };
 
   return (
@@ -460,6 +534,108 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
               {analyzing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
               <span>{analyzing ? 'Analyzing...' : 'Find AI Clips'}</span>
             </button>
+          </div>
+
+          {/* AutoClip-style clip controls & optional BYOK AI key */}
+          <div className="rounded-xl border border-[#262C38] bg-[#11151D] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="flex w-full items-center justify-between px-4 py-2.5 text-xs font-medium text-[#A0A7B5] hover:text-white transition-colors"
+            >
+              <span className="inline-flex items-center gap-2">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[#26D9C3]" />
+                Clip Length ({minClipSec}s–{maxClipSec}s) • Min Score ({minScore}/100) • Optional AI Key (BYOK)
+              </span>
+              {showAdvanced ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            </button>
+
+            {showAdvanced && (
+              <div className="border-t border-[#262C38] p-4 space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-[#A0A7B5] mb-1">Min Clip (sec)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={90}
+                      value={minClipSec}
+                      onChange={(e) => setMinClipSec(Math.max(5, Math.min(90, Number(e.target.value) || 15)))}
+                      className="w-full rounded-lg border border-[#262C38] bg-[#171C26] px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#A0A7B5] mb-1">Max Clip (sec)</label>
+                    <input
+                      type="number"
+                      min={15}
+                      max={120}
+                      value={maxClipSec}
+                      onChange={(e) => setMaxClipSec(Math.max(15, Math.min(120, Number(e.target.value) || 55)))}
+                      className="w-full rounded-lg border border-[#262C38] bg-[#171C26] px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#A0A7B5] mb-1">
+                      Min Score: <span className="text-[#26D9C3] font-mono">{minScore}</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={90}
+                      step={5}
+                      value={minScore}
+                      onChange={(e) => setMinScore(Number(e.target.value))}
+                      className="w-full accent-[#26D9C3] mt-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#A0A7B5] mb-1">Max Clips</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={maxClips}
+                      onChange={(e) => setMaxClips(Math.max(1, Math.min(20, Number(e.target.value) || 12)))}
+                      className="w-full rounded-lg border border-[#262C38] bg-[#171C26] px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-[#262C38]/80 space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white">
+                    <KeyRound className="h-3.5 w-3.5 text-[#7657FF]" />
+                    Optional AI Scoring & Hook Writer (Bring Your Own Key)
+                  </div>
+                  <p className="text-[11px] text-[#A0A7B5]">
+                    Leave blank to use Clipora&apos;s free local scoring engine. Or add any OpenAI-compatible key (OpenAI, Gemini OpenAI endpoint, Groq, OpenRouter, or local Ollama) for AI-written hook titles & hashtags.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <input
+                      type="password"
+                      value={llmApiKey}
+                      onChange={(e) => setLlmApiKey(e.target.value)}
+                      placeholder="API Key (optional, never stored)"
+                      className="rounded-lg border border-[#262C38] bg-[#171C26] px-3 py-1.5 text-xs text-white placeholder-[#A0A7B5]/50"
+                    />
+                    <input
+                      type="text"
+                      value={llmBaseUrl}
+                      onChange={(e) => setLlmBaseUrl(e.target.value)}
+                      placeholder="Base URL (e.g. https://api.openai.com/v1)"
+                      className="rounded-lg border border-[#262C38] bg-[#171C26] px-3 py-1.5 text-xs text-white placeholder-[#A0A7B5]/50"
+                    />
+                    <input
+                      type="text"
+                      value={llmModel}
+                      onChange={(e) => setLlmModel(e.target.value)}
+                      placeholder="Model (e.g. gpt-4o-mini)"
+                      className="rounded-lg border border-[#262C38] bg-[#171C26] px-3 py-1.5 text-xs text-white placeholder-[#A0A7B5]/50"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {analysisJob && analyzing && (
@@ -553,12 +729,47 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
                         </span>
                       </div>
 
-                      <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px]">
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
                         <span className="rounded-md bg-[#11151D] border border-[#262C38] px-2 py-0.5 text-[#C4B5FD]">
                           {clip.category}
                         </span>
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium border ${
+                            clip.score_source === 'byok_llm'
+                              ? 'bg-[#7657FF]/15 border-[#7657FF]/40 text-[#C4B5FD]'
+                              : 'bg-[#11151D] border-[#262C38] text-[#A0A7B5]'
+                          }`}
+                        >
+                          {clip.score_source === 'byok_llm' ? 'AI LLM' : 'Local Score'}
+                        </span>
                         <span className="text-[#A0A7B5] truncate">{clip.reason}</span>
                       </div>
+
+                      {clip.score_breakdown && (
+                        <div className="mt-2.5 grid grid-cols-4 gap-1.5 text-[10px]">
+                          {(
+                            [
+                              ['Hook', clip.score_breakdown.hook],
+                              ['Pace', clip.score_breakdown.pacing],
+                              ['Energy', clip.score_breakdown.energy],
+                              ['Fit', clip.score_breakdown.completeness],
+                            ] as const
+                          ).map(([label, val]) => (
+                            <div key={label} className="space-y-0.5">
+                              <div className="flex justify-between text-[#A0A7B5]">
+                                <span>{label}</span>
+                                <span className="font-mono text-white/80">{val}</span>
+                              </div>
+                              <div className="h-1 rounded-full bg-[#262C38] overflow-hidden">
+                                <div
+                                  className="h-full bg-gradient-to-r from-[#7657FF] to-[#26D9C3]"
+                                  style={{ width: `${Math.max(10, Math.min(100, val))}%` }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -592,6 +803,13 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
                         <div className="pointer-events-none absolute top-2.5 left-2.5 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium text-[#26D9C3] backdrop-blur-sm">
                           <ScanFace className="h-3 w-3" />
                           <span>{trackingFace ? 'Tracking...' : 'Face Tracked'}</span>
+                        </div>
+                      )}
+                      {hookBannerEnabled && (editableHookTitle || selectedClip.title) && (
+                        <div className="pointer-events-none absolute inset-x-3 top-9 flex justify-center">
+                          <span className="rounded-lg bg-black/75 px-2.5 py-1 text-center text-[11px] font-bold leading-snug text-white shadow-lg backdrop-blur-sm line-clamp-2">
+                            {editableHookTitle || selectedClip.title}
+                          </span>
                         </div>
                       )}
                       {captionsEnabled && activeCaptionWords.length > 0 && (
@@ -649,30 +867,6 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
                                 {w.text}
                               </motion.span>
                             ))}
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#262C38]/70">
-                            <span className="text-[11px] text-[#A0A7B5]">Export SRT subtitles</span>
-                            <div className="flex items-center gap-2">
-                              <select
-                                value={srtWordsPerCue}
-                                onChange={(e) => setSrtWordsPerCue(Number(e.target.value) as 1 | 2 | 3)}
-                                className="rounded-lg border border-[#262C38] bg-[#171C26] px-2 py-1 text-[11px] text-white"
-                                aria-label="Words per SRT cue"
-                              >
-                                <option value={1}>1 word</option>
-                                <option value={2}>2 words</option>
-                                <option value={3}>3 words</option>
-                              </select>
-                              <button
-                                type="button"
-                                onClick={handleDownloadClipSrt}
-                                className="inline-flex items-center gap-1 rounded-lg border border-[#26D9C3]/40 bg-[#26D9C3]/10 px-2.5 py-1 text-[11px] font-semibold text-[#26D9C3] hover:bg-[#26D9C3]/20"
-                              >
-                                <FileText className="h-3 w-3" />
-                                Download SRT
-                              </button>
-                            </div>
                           </div>
                         </div>
                       )}
@@ -918,31 +1112,101 @@ export function AIStudioSection({ onNotify }: AIStudioSectionProps) {
                       )}
                     </div>
 
+                    {/* AutoClip-style Post Kit (Hook Title + Description + Hashtags) */}
+                    <div className="rounded-xl border border-[#262C38] bg-[#11151D] p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-white">Hook Title &amp; Post Kit</span>
+                        <button
+                          type="button"
+                          onClick={handleCopyPostKit}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#262C38] bg-[#171C26] px-2 py-0.5 text-[10px] font-medium text-[#26D9C3] hover:border-[#26D9C3]/50"
+                        >
+                          <Copy className="h-3 w-3" />
+                          Copy Post Kit
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={editableHookTitle}
+                        onChange={(e) => setEditableHookTitle(e.target.value)}
+                        placeholder="Hook title..."
+                        className="w-full rounded-lg border border-[#262C38] bg-[#171C26] px-2.5 py-1.5 text-xs font-medium text-white focus:border-[#7657FF] focus:outline-none"
+                      />
+                      {selectedClip.hashtags && selectedClip.hashtags.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {selectedClip.hashtags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded-md bg-[#7657FF]/10 border border-[#7657FF]/30 px-1.5 py-0.5 text-[10px] text-[#C4B5FD]"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap gap-4 pt-1 text-[11px] text-[#A0A7B5]">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={audioMastering}
+                            onChange={(e) => setAudioMastering(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-[#26D9C3]"
+                          />
+                          <span>-14 LUFS Audio Mastering</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={hookBannerEnabled}
+                            onChange={(e) => setHookBannerEnabled(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-[#7657FF]"
+                          />
+                          <span>3s Hook Title Banner</span>
+                        </label>
+                      </div>
+                    </div>
+
                     <div>
                       <label className="block text-xs text-[#A0A7B5] mb-1">
                         Transcript / Fallback Caption
                       </label>
                       <textarea
-                        rows={3}
+                        rows={2}
                         value={editableTranscript}
                         onChange={(e) => setEditableTranscript(e.target.value)}
                         className="w-full rounded-xl border border-[#262C38] bg-[#11151D] p-2.5 text-xs text-white focus:border-[#7657FF] focus:outline-none"
                       />
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={exporting}
-                      onClick={handleExportSingle}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#7657FF] to-[#26D9C3] px-4 py-2.5 text-sm font-bold text-white shadow-lg hover:opacity-95 disabled:opacity-50"
-                    >
-                      {exporting ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Download className="h-4 w-4" />
-                      )}
-                      <span>Export 9:16 Short</span>
-                    </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <button
+                        type="button"
+                        disabled={exporting}
+                        onClick={handleExportSingle}
+                        className="sm:col-span-8 flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#7657FF] to-[#26D9C3] px-4 py-2.5 text-sm font-bold text-white shadow-lg hover:opacity-95 disabled:opacity-50"
+                      >
+                        {exporting ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Download className="h-4 w-4" />
+                        )}
+                        <span>Export 9:16 Short</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={exportingCover}
+                        onClick={handleExportCover}
+                        className="sm:col-span-4 flex items-center justify-center gap-1.5 rounded-xl border border-[#262C38] bg-[#11151D] px-3 py-2.5 text-xs font-semibold text-white hover:border-[#26D9C3]/60 disabled:opacity-50"
+                      >
+                        {exportingCover ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <ImageIcon className="h-3.5 w-3.5 text-[#26D9C3]" />
+                        )}
+                        <span>9:16 Cover</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 

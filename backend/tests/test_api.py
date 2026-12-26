@@ -297,3 +297,53 @@ def test_cueaxis_style_srt_cleanup_and_overlap_repair():
     for i in range(len(cues) - 1):
         assert cues[i]["end"] <= cues[i + 1]["start"]
 
+
+def test_autoclip_scoring_and_cover_extraction(tmp_path):
+    import subprocess
+    from app.services.ai_studio.clip_finder import (
+        _build_clip_record,
+        _classify_and_score,
+        _generate_hashtags,
+    )
+    from app.services.ai_studio.shorts_generator import extract_best_cover_frame
+
+    text = "Why do 90% of creators quit early? The secret truth is consistency beats viral luck every single day."
+    energies = [0.2, 0.3, 0.7, 0.8, 0.4, 0.9, 0.5, 0.6] * 4
+    cat, score, reason, breakdown = _classify_and_score(text, 0.0, 22.0, energies)
+    assert 40 <= score <= 96
+    assert set(breakdown.keys()) == {"hook", "pacing", "energy", "completeness"}
+    assert "question hook" in reason.lower() or "energy" in reason.lower()
+
+    tags = _generate_hashtags(text, cat)
+    assert "#shorts" in tags and "#reels" in tags
+    assert all(t.startswith("#") for t in tags)
+
+    rec = _build_clip_record(
+        0.0,
+        22.0,
+        [text],
+        [{"word": "Why", "start": 0.0, "end": 0.3}, {"word": "creators", "start": 0.35, "end": 0.8}],
+        energies,
+    )
+    assert rec["hook_title"]
+    assert rec["description"]
+    assert rec["score_source"] == "local_heuristic"
+    assert isinstance(rec["score_breakdown"], dict)
+
+    sample_mp4 = tmp_path / "cover_src.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", "testsrc=duration=3:size=640x360:rate=15",
+            "-c:v", "libx264",
+            str(sample_mp4),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    out_cover = tmp_path / "cover.jpg"
+    extract_best_cover_frame(sample_mp4, 0.0, 3.0, out_cover, focus_x=0.5)
+    assert out_cover.exists() and out_cover.stat().st_size > 5000
+
+

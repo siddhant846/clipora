@@ -263,14 +263,26 @@ export interface AIClipWord {
   end: number;
 }
 
+export interface AIClipScoreBreakdown {
+  hook: number;
+  pacing: number;
+  energy: number;
+  completeness: number;
+}
+
 export interface AIClipSuggestion {
   id: string;
   title: string;
+  hook_title?: string;
+  description?: string;
+  hashtags?: string[];
   start_time: number;
   end_time: number;
   duration: number;
   category: string;
   engagement_score: number;
+  score_breakdown?: AIClipScoreBreakdown;
+  score_source?: 'local_heuristic' | 'byok_llm';
   reason: string;
   transcript: string;
   words: AIClipWord[];
@@ -281,16 +293,31 @@ export interface AIAnalyzeResult {
   source_preview_url: string;
   duration: number;
   language: string;
+  score_disclaimer?: string;
   clips: AIClipSuggestion[];
 }
 
 export async function startAIStudioAnalysis(payload: {
   url?: string;
   file?: File;
+  min_clip_sec?: number;
+  max_clip_sec?: number;
+  min_score?: number;
+  max_clips?: number;
+  llm_api_key?: string;
+  llm_base_url?: string;
+  llm_model?: string;
 }): Promise<{ job_id: string }> {
   const form = new FormData();
   if (payload.file) form.append('file', payload.file);
   if (payload.url) form.append('url', payload.url);
+  if (payload.min_clip_sec !== undefined) form.append('min_clip_sec', String(payload.min_clip_sec));
+  if (payload.max_clip_sec !== undefined) form.append('max_clip_sec', String(payload.max_clip_sec));
+  if (payload.min_score !== undefined) form.append('min_score', String(payload.min_score));
+  if (payload.max_clips !== undefined) form.append('max_clips', String(payload.max_clips));
+  if (payload.llm_api_key?.trim()) form.append('llm_api_key', payload.llm_api_key.trim());
+  if (payload.llm_base_url?.trim()) form.append('llm_base_url', payload.llm_base_url.trim());
+  if (payload.llm_model?.trim()) form.append('llm_model', payload.llm_model.trim());
   const res = await fetch(`${API_BASE}/ai-studio/analyze`, {
     method: 'POST',
     body: form,
@@ -343,6 +370,51 @@ export async function trackFaceInClip(
   return handleResponse<FaceTrackResult>(res);
 }
 
+export async function exportShortCover(payload: {
+  session_id: string;
+  start_time: number;
+  end_time: number;
+  focus_x: number;
+  clip_title: string;
+}): Promise<string | null> {
+  const res = await fetch(`${API_BASE}/ai-studio/export-cover`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let msg = 'Failed to export cover image.';
+    try {
+      const err = await res.json();
+      if (err?.detail) msg = err.detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const safeStem = (payload.clip_title || 'clipora_short').replace(/[^A-Za-z0-9._ -]+/g, ' ').trim().slice(0, 50) || 'clipora_short';
+  const filename = `${safeStem}_cover.jpg`;
+  try {
+    const activeFolder = await getActiveBrowserFolder();
+    if (activeFolder) {
+      const savedRel = await saveBlobToActiveBrowserFolder(blob, filename);
+      if (savedRel) return savedRel;
+    }
+  } catch {
+    // fallback to browser download
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(objectUrl);
+  return null;
+}
+
 export async function generateViralShort(payload: {
   session_id: string;
   start_time: number;
@@ -362,6 +434,9 @@ export async function generateViralShort(payload: {
   face_tracking_enabled?: boolean;
   manual_focus_x?: number | null;
   face_keyframes?: FaceKeyframe[] | null;
+  audio_mastering?: boolean;
+  hook_banner_enabled?: boolean;
+  hook_banner_text?: string | null;
 }): Promise<{ job_id: string }> {
   const res = await fetch(`${API_BASE}/ai-studio/generate-short`, {
     method: 'POST',

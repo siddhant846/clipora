@@ -14,83 +14,101 @@ from app.services.download_manager import JobRecord, download_manager
 from app.utils.subproc import run_command_capture
 
 
-def _track_speaker_center_x(
-    video_path: Path,
-    start_time: float,
-    end_time: float,
-) -> float:
-    """Sample frames using OpenCV (Haar Cascade if available, else motion-centroid tracking) to find horizontal speaker center (0..1)."""
-    try:
-        import cv2
-        import numpy as np
-    except ImportError:
-        return 0.5
-
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        return 0.5
-
-    cascade_cls = getattr(cv2, "CascadeClassifier", None) or getattr(
-        getattr(cv2, "objdetect", None), "CascadeClassifier", None
-    )
-    face_cascade = None
-    if cascade_cls is not None and hasattr(cv2, "data"):
-        cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-        candidate = cascade_cls(cascade_path)
-        if not candidate.empty():
-            face_cascade = candidate
-
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    width = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1920.0
-    step_sec = 0.75
-    centers: List[float] = []
-    prev_gray = None
-
-    t = start_time
-    while t <= end_time and len(centers) < 30:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
-        ok, frame = cap.read()
-        if not ok or frame is None:
-            t += step_sec
-            continue
-
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        if face_cascade is not None:
-            faces = face_cascade.detectMultiScale(
-                gray, scaleFactor=1.15, minNeighbors=5, minSize=(48, 48)
-            )
-            if len(faces) > 0:
-                x, _y, w, _h = max(faces, key=lambda f: f[2] * f[3])
-                cx = (x + w / 2.0) / width
-                centers.append(max(0.15, min(0.85, cx)))
-        elif prev_gray is not None:
-            diff = cv2.absdiff(prev_gray, gray)
-            col_energy = diff.mean(axis=0)
-            total_energy = float(col_energy.sum())
-            if total_energy > 1e-3:
-                xs = np.arange(len(col_energy), dtype=np.float64)
-                cx = float((xs * col_energy).sum() / total_energy) / width
-                centers.append(max(0.15, min(0.85, cx)))
-
-        prev_gray = gray
-        t += step_sec
-
-    cap.release()
-    if not centers:
-        return 0.5
-
-    # Exponential moving average to smooth camera position
-    ema = centers[0]
-    for c in centers[1:]:
-        ema = 0.65 * ema + 0.35 * c
-    return round(ema, 3)
-
-
 def _escape_ffmpeg_filter_path(path: Path) -> str:
     """Escape Windows drive colons and backslashes for FFmpeg ass= filter."""
     s = str(path).replace("\\", "/")
     s = s.replace(":", "\\:")
     return s
+
+
+def _escape_drawtext(text: str) -> str:
+    """Escape special characters for FFmpeg drawtext filter."""
+    cleaned = " ".join((text or "").replace("\r", " ").replace("\n", " ").split())
+    cleaned = cleaned.replace("\\", "\\\\")
+    cleaned = cleaned.replace(":", "\\:")
+    cleaned = cleaned.replace("'", "\\'")
+    cleaned = cleaned.replace("%", "\\%")
+    return cleaned[:64]
+
+
+def extract_best_cover_frame(
+    video_path: Path,
+    start_time: float,
+    end_time: float,
+    output_path: Path,
+    focus_x: float = 0.5,
+) -> Path:
+    """Extract the sharpest, well-exposed 9:16 (1080x1920) cover frame from the clip.
+
+    Inspired by zhouxiaoka/autoclip cover.py (1080x1920 vertical cover).
+    """
+    try:
+        import cv2
+    except ImportError as exc:
+        raise RuntimeError("OpenCV is required for cover frame extraction.") from exc
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise RuntimeError("Could not open video for cover extraction.")
+
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    duration = max(0.5, end_time - start_time)
+    num_samples = 10
+    step = duration / max(1, num_samples)
+
+    best_frame = None
+    best_score = -1.0
+
+    for i in range(num_samples):
+        t = start_time + min(duration - 0.1, i * step + step * 0.35)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(max(0.0, t) * fps))
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            continue
+
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        mean_luma = float(gray.mean())
+        # Penalize overly dark or blown-out frames
+        exposure_factor = 1.0
+        if mean_luma < 35:
+            exposure_factor = max(0.25, mean_luma / 35.0)
+        elif mean_luma > 225:
+            exposure_factor = max(0.25, (255.0 - mean_luma) / 30.0)
+
+        score = sharpness * exposure_factor
+        if score > best_score:
+            best_score = score
+            best_frame = frame
+
+    cap.release()
+    if best_frame is None:
+        raise RuntimeError("Could not read frames from video for cover export.")
+
+    h, w = best_frame.shape[:2]
+    crop_w = int(min(w, round(h * 9.0 / 16.0)))
+    cx = max(0.1, min(0.9, float(focus_x)))
+    x0 = int(round(w * cx - crop_w / 2.0))
+    x0 = max(0, min(w - crop_w, x0))
+    cropped = best_frame[:, x0 : x0 + crop_w]
+    resized = cv2.resize(cropped, (1080, 1920), interpolation=cv2.INTER_CUBIC)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(output_path), resized, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+    return output_path
+
+
+def _build_hook_banner_filter(hook_title: str) -> str:
+    """Create a subtle 3-second top hook title pill overlay using FFmpeg drawtext."""
+    safe = _escape_drawtext(hook_title)
+    if not safe:
+        return ""
+    return (
+        f",drawtext=text='{safe}'"
+        ":fontcolor=white:fontsize=46"
+        ":box=1:boxcolor=black@0.68:boxborderw=22"
+        ":x=(w-text_w)/2:y=110"
+        ":enable='between(t,0,3)'"
+    )
 
 
 async def process_viral_short(
@@ -113,6 +131,9 @@ async def process_viral_short(
     face_tracking_enabled: bool = True,
     manual_focus_x: Optional[float] = None,
     face_keyframes: Optional[List[Dict[str, Any]]] = None,
+    audio_mastering: bool = True,
+    hook_banner_enabled: bool = False,
+    hook_banner_text: Optional[str] = None,
 ) -> None:
     clip_duration = max(1.0, end_time - start_time)
     job.status = "processing"
@@ -151,49 +172,70 @@ async def process_viral_short(
         escaped = _escape_ffmpeg_filter_path(ass_path)
         ass_filter = f",ass='{escaped}'"
 
-    job.progress = 50.0
-    job.message = "Rendering 9:16 vertical Short with FFmpeg..."
+    hook_filter = (
+        _build_hook_banner_filter(hook_banner_text or clip_title)
+        if hook_banner_enabled
+        else ""
+    )
 
-    # Build 1080x1920 filtergraph for the selected layout
-    if layout == "split_blur":
-        vf = (
-            "[0:v]split=2[bg][fg];"
-            "[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=25:5[bg_blur];"
-            "[fg]scale=1080:-2[fg_scaled];"
-            f"[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2{ass_filter}[outv]"
-        )
-    elif layout == "pip_speaker":
-        vf = (
-            "[0:v]split=2[top][bot];"
-            "[top]scale=1080:960:force_original_aspect_ratio=decrease,pad=1080:960:(ow-iw)/2:(oh-ih)/2:black[top_pad];"
-            f"[bot]crop='min(iw,ih*9/8)':ih:'max(0,min(iw-min(iw,ih*9/8),iw*({cx_expr})-min(iw,ih*9/8)/2))':0,scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[bot_crop];"
-            f"[top_pad][bot_crop]vstack=inputs=2{ass_filter}[outv]"
-        )
-    else:  # auto_reframe
-        vf = (
+    job.progress = 50.0
+    job.message = "Rendering pro 9:16 Short with FFmpeg..."
+
+    def _build_vf(extra_hook: str) -> str:
+        if layout == "split_blur":
+            return (
+                "[0:v]split=2[bg][fg];"
+                "[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=25:5[bg_blur];"
+                "[fg]scale=1080:-2[fg_scaled];"
+                f"[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2{ass_filter}{extra_hook}[outv]"
+            )
+        if layout == "pip_speaker":
+            return (
+                "[0:v]split=2[top][bot];"
+                "[top]scale=1080:960:force_original_aspect_ratio=decrease,pad=1080:960:(ow-iw)/2:(oh-ih)/2:black[top_pad];"
+                f"[bot]crop='min(iw,ih*9/8)':ih:'max(0,min(iw-min(iw,ih*9/8),iw*({cx_expr})-min(iw,ih*9/8)/2))':0,scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[bot_crop];"
+                f"[top_pad][bot_crop]vstack=inputs=2{ass_filter}{extra_hook}[outv]"
+            )
+        return (
             f"[0:v]crop='min(iw,ih*9/16)':ih:'max(0,min(iw-min(iw,ih*9/16),iw*({cx_expr})-min(iw,ih*9/16)/2))':0,"
-            f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920{ass_filter}[outv]"
+            f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920{ass_filter}{extra_hook}[outv]"
         )
 
     out_path = job.work_dir / "viral_short.mp4"
-    cmd = [
-        "ffmpeg", "-y",
-        "-ss", f"{start_time:.3f}",
-        "-i", str(source_video),
-        "-t", f"{clip_duration:.3f}",
-        "-filter_complex", vf,
-        "-map", "[outv]",
-        "-map", "0:a?",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-        "-c:a", "aac", "-b:a", "192k",
-        "-movflags", "+faststart",
-        str(out_path),
-    ]
+
+    def _build_cmd(vf: str) -> List[str]:
+        cmd = [
+            "ffmpeg", "-y",
+            "-ss", f"{start_time:.3f}",
+            "-i", str(source_video),
+            "-t", f"{clip_duration:.3f}",
+            "-filter_complex", vf,
+            "-map", "[outv]",
+            "-map", "0:a?",
+        ]
+        if audio_mastering:
+            # Broadcast -14 LUFS loudness for YouTube Shorts / Reels / TikTok
+            cmd += ["-af", "highpass=f=80,loudnorm=I=-14:TP=-1.5:LRA=11"]
+        cmd += [
+            "-c:v", "libx264", "-preset", "fast", "-crf", "19",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart",
+            str(out_path),
+        ]
+        return cmd
 
     try:
         rc, _, stderr = await run_command_capture(
-            cmd, timeout=settings.PROCESS_TIMEOUT_SECONDS
+            _build_cmd(_build_vf(hook_filter)),
+            timeout=settings.PROCESS_TIMEOUT_SECONDS,
         )
+        # Graceful retry without drawtext hook banner if system FFmpeg lacks libfreetype
+        if rc != 0 and hook_filter:
+            rc, _, stderr = await run_command_capture(
+                _build_cmd(_build_vf("")),
+                timeout=settings.PROCESS_TIMEOUT_SECONDS,
+            )
     except asyncio.TimeoutError:
         raise RuntimeError("Shorts rendering timed out.")
 
@@ -208,5 +250,5 @@ async def process_viral_short(
         job,
         out_path,
         f"{safe_stem}_short.mp4",
-        "Vertical 9:16 Short ready",
+        "Pro 9:16 Short ready",
     )

@@ -14,11 +14,14 @@ from app.config import settings
 from app.models.schemas import JobCreatedResponse
 from app.services.ai_studio.clip_finder import analyze_video_for_clips
 from app.services.ai_studio.face_tracker import track_faces_timeline
-from app.services.ai_studio.shorts_generator import process_viral_short
+from app.services.ai_studio.shorts_generator import (
+    extract_best_cover_frame,
+    process_viral_short,
+)
 from app.services.download_manager import JobRecord, download_manager
 from app.services.platform_detector import detect_platform
 from app.services.video_processor import _build_format_selector, _find_output_file, _run_ytdlp_with_progress
-from app.utils.security import rate_limiter, validate_url
+from app.utils.security import rate_limiter, sanitize_filename, validate_url
 from app.utils.time_utils import validate_trim_range
 
 router = APIRouter(prefix="/ai-studio", tags=["ai-studio"])
@@ -49,6 +52,9 @@ class GenerateShortRequest(BaseModel):
     face_tracking_enabled: bool = True
     manual_focus_x: Optional[float] = None
     face_keyframes: Optional[List[Dict[str, Any]]] = None
+    audio_mastering: bool = True
+    hook_banner_enabled: bool = False
+    hook_banner_text: Optional[str] = None
 
 
 class TrackFaceRequest(BaseModel):
@@ -57,7 +63,26 @@ class TrackFaceRequest(BaseModel):
     end_time: float = Field(..., gt=0)
 
 
-async def _run_ai_analysis_from_url(job: JobRecord, session_id: str, url: str) -> None:
+class ExportCoverRequest(BaseModel):
+    session_id: str
+    start_time: float = Field(..., ge=0)
+    end_time: float = Field(..., gt=0)
+    focus_x: float = Field(0.5, ge=0.1, le=0.9)
+    clip_title: str = "Clipora Short"
+
+
+async def _run_ai_analysis_from_url(
+    job: JobRecord,
+    session_id: str,
+    url: str,
+    min_clip_sec: float,
+    max_clip_sec: float,
+    min_score: int,
+    max_clips: int,
+    llm_api_key: Optional[str],
+    llm_base_url: Optional[str],
+    llm_model: Optional[str],
+) -> None:
     adapter = detect_platform(url)
     job.status = "downloading"
     job.progress = 5.0
@@ -92,9 +117,20 @@ async def _run_ai_analysis_from_url(job: JobRecord, session_id: str, url: str) -
 
     job.status = "processing"
     job.progress = 55.0
-    job.message = "Running Whisper transcription & engagement scoring..."
+    job.message = "Running Whisper transcription & AutoClip scoring..."
 
-    result = await analyze_video_for_clips(source_file, job.work_dir, job=job)
+    result = await analyze_video_for_clips(
+        source_file,
+        job.work_dir,
+        min_clip_sec=min_clip_sec,
+        max_clip_sec=max_clip_sec,
+        min_score=min_score,
+        max_clips=max_clips,
+        llm_api_key=llm_api_key,
+        llm_base_url=llm_base_url,
+        llm_model=llm_model,
+        job=job,
+    )
     _AI_RESULTS[job.job_id] = {
         "session_id": session_id,
         "source_preview_url": f"/api/ai-studio/source/{session_id}",
@@ -105,13 +141,36 @@ async def _run_ai_analysis_from_url(job: JobRecord, session_id: str, url: str) -
     job.message = f"Found {len(result['clips'])} suggested clips"
 
 
-async def _run_ai_analysis_from_file(job: JobRecord, session_id: str, source_file: Path, title: str) -> None:
+async def _run_ai_analysis_from_file(
+    job: JobRecord,
+    session_id: str,
+    source_file: Path,
+    title: str,
+    min_clip_sec: float,
+    max_clip_sec: float,
+    min_score: int,
+    max_clips: int,
+    llm_api_key: Optional[str],
+    llm_base_url: Optional[str],
+    llm_model: Optional[str],
+) -> None:
     _AI_SESSIONS[session_id] = {"video_path": source_file, "title": title}
     job.status = "processing"
     job.progress = 30.0
-    job.message = "Running Whisper transcription & engagement scoring..."
+    job.message = "Running Whisper transcription & AutoClip scoring..."
 
-    result = await analyze_video_for_clips(source_file, job.work_dir, job=job)
+    result = await analyze_video_for_clips(
+        source_file,
+        job.work_dir,
+        min_clip_sec=min_clip_sec,
+        max_clip_sec=max_clip_sec,
+        min_score=min_score,
+        max_clips=max_clips,
+        llm_api_key=llm_api_key,
+        llm_base_url=llm_base_url,
+        llm_model=llm_model,
+        job=job,
+    )
     _AI_RESULTS[job.job_id] = {
         "session_id": session_id,
         "source_preview_url": f"/api/ai-studio/source/{session_id}",
@@ -127,9 +186,21 @@ async def analyze_for_shorts(
     request: Request,
     url: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
+    min_clip_sec: float = Form(15.0),
+    max_clip_sec: float = Form(55.0),
+    min_score: int = Form(0),
+    max_clips: int = Form(12),
+    llm_api_key: Optional[str] = Form(None),
+    llm_base_url: Optional[str] = Form(None),
+    llm_model: Optional[str] = Form(None),
 ) -> JobCreatedResponse:
     rate_limiter.check(request)
     session_id = uuid.uuid4().hex
+
+    safe_min = max(5.0, min(90.0, float(min_clip_sec)))
+    safe_max = max(safe_min + 5.0, min(120.0, float(max_clip_sec)))
+    safe_score = max(0, min(90, int(min_score)))
+    safe_max_clips = max(1, min(20, int(max_clips)))
 
     if file is not None and file.filename:
         suffix = Path(file.filename).suffix.lower()
@@ -155,7 +226,20 @@ async def analyze_for_shorts(
                     )
                 out_f.write(chunk)
         download_manager.launch(
-            job, _run_ai_analysis_from_file(job, session_id, dest, Path(file.filename).stem)
+            job,
+            _run_ai_analysis_from_file(
+                job,
+                session_id,
+                dest,
+                Path(file.filename).stem,
+                safe_min,
+                safe_max,
+                safe_score,
+                safe_max_clips,
+                llm_api_key,
+                llm_base_url,
+                llm_model,
+            ),
         )
         return JobCreatedResponse(job_id=job.job_id, status=job.status, message=job.message)
 
@@ -164,7 +248,21 @@ async def analyze_for_shorts(
         adapter = detect_platform(clean_url)
         adapter.ensure_supported()
         job = download_manager.create_job("Queued for AI Clip Finder...")
-        download_manager.launch(job, _run_ai_analysis_from_url(job, session_id, clean_url))
+        download_manager.launch(
+            job,
+            _run_ai_analysis_from_url(
+                job,
+                session_id,
+                clean_url,
+                safe_min,
+                safe_max,
+                safe_score,
+                safe_max_clips,
+                llm_api_key,
+                llm_base_url,
+                llm_model,
+            ),
+        )
         return JobCreatedResponse(job_id=job.job_id, status=job.status, message=job.message)
 
     raise HTTPException(
@@ -208,6 +306,41 @@ async def track_face_in_clip(payload: TrackFaceRequest, request: Request) -> Dic
     )
 
 
+@router.post("/export-cover")
+async def export_short_cover(payload: ExportCoverRequest, request: Request) -> FileResponse:
+    rate_limiter.check(request)
+    sess = _AI_SESSIONS.get(payload.session_id)
+    if not sess or not sess["video_path"].exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="AI Studio session expired. Please re-analyze the video.",
+        )
+    validate_trim_range(payload.start_time, payload.end_time, max_duration=180)
+
+    safe_stem = sanitize_filename(payload.clip_title or "clipora_short", max_len=50)
+    cover_path = Path(sess["video_path"]).parent / f"cover_{uuid.uuid4().hex[:8]}.jpg"
+    try:
+        await asyncio.to_thread(
+            extract_best_cover_frame,
+            sess["video_path"],
+            payload.start_time,
+            payload.end_time,
+            cover_path,
+            payload.focus_x,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Cover extraction failed: {exc}",
+        ) from exc
+
+    return FileResponse(
+        path=str(cover_path),
+        media_type="image/jpeg",
+        filename=f"{safe_stem}_cover.jpg",
+    )
+
+
 @router.post("/generate-short", response_model=JobCreatedResponse)
 async def generate_short(payload: GenerateShortRequest, request: Request) -> JobCreatedResponse:
     rate_limiter.check(request)
@@ -243,7 +376,9 @@ async def generate_short(payload: GenerateShortRequest, request: Request) -> Job
             face_tracking_enabled=payload.face_tracking_enabled,
             manual_focus_x=payload.manual_focus_x,
             face_keyframes=payload.face_keyframes,
+            audio_mastering=payload.audio_mastering,
+            hook_banner_enabled=payload.hook_banner_enabled,
+            hook_banner_text=payload.hook_banner_text,
         ),
     )
     return JobCreatedResponse(job_id=job.job_id, status=job.status, message=job.message)
-
