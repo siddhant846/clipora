@@ -369,4 +369,19 @@ def test_is_ready_16k_mono_wav(tmp_path):
     assert _is_ready_16k_mono_wav(tmp_path / "video.mp4") is False
 
 
+def test_fast_weighted_word_distribution():
+    from app.services.subtitle_service import _distribute_tokens_in_segment
+
+    words = _distribute_tokens_in_segment("I extraordinarily love this!", 0.0, 4.0)
+    assert len(words) == 4
+    assert words[0]["start"] == pytest.approx(0.0)
+    assert words[-1]["end"] == pytest.approx(4.0)
+    # Longer word gets more duration than single-letter word
+    assert (words[1]["end"] - words[1]["start"]) > (words[0]["end"] - words[0]["start"])
+    # Strictly monotonic & contiguous
+    for i in range(len(words) - 1):
+        assert words[i]["end"] == pytest.approx(words[i + 1]["start"])
+
+
+
 

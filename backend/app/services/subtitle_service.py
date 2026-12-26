@@ -223,6 +223,29 @@ def _is_ready_16k_mono_wav(path: Path) -> bool:
         return False
 
 
+def _distribute_tokens_in_segment(
+    text: str, start: float, end: float
+) -> List[Dict[str, Any]]:
+    """Fast character-length + punctuation weighted word timing within a Whisper segment."""
+    tokens = text.strip().split()
+    if not tokens:
+        return []
+    span = max(0.2, float(end) - float(start))
+    weights = []
+    for tok in tokens:
+        base_w = max(1, len(re.sub(r"[^\w]", "", tok)) or len(tok))
+        pause_bonus = 1.6 if tok.endswith((".", "!", "?")) else (0.9 if tok.endswith((",", ";", ":")) else 0.0)
+        weights.append(base_w + pause_bonus)
+    total_w = sum(weights) or 1.0
+    out: List[Dict[str, Any]] = []
+    cursor = float(start)
+    for tok, w in zip(tokens, weights):
+        dur = span * (w / total_w)
+        out.append({"word": tok, "start": cursor, "end": cursor + dur})
+        cursor += dur
+    return out
+
+
 async def _transcribe_file_to_words(
     job: JobRecord,
     media_path: Path,
@@ -260,10 +283,10 @@ async def _transcribe_file_to_words(
     job.progress = 38.0
     job.message = f"Transcribing with Whisper ({chosen_model})..."
 
-    # Skip DTW word-timestamp alignment on tiny (or base with 2-3w cues) for ~40-60% faster CPU speed
-    use_word_timestamps = chosen_model in ("small", "medium") or (
-        chosen_model == "base" and words_per_cue == 1
-    )
+    # Skip slow DTW word-timestamp alignment on tiny & base (including 1-word SRT) for ~2-3x faster CPU speed.
+    # Uses fast character-weighted distribution within each Whisper segment instead.
+    # Only run DTW when the user explicitly selects high-accuracy small/medium models.
+    use_word_timestamps = chosen_model in ("small", "medium")
 
     def _transcribe_words() -> List[Dict[str, Any]]:
         model = _get_whisper_model(chosen_model)
@@ -307,16 +330,9 @@ async def _transcribe_file_to_words(
                                 "end": float(w.end),
                             })
                 else:
-                    tokens = s.text.strip().split()
-                    if tokens:
-                        span = max(0.2, float(s.end) - float(s.start))
-                        step = span / len(tokens)
-                        for idx, tok in enumerate(tokens):
-                            out_words.append({
-                                "word": tok,
-                                "start": float(s.start) + idx * step,
-                                "end": float(s.start) + (idx + 1) * step,
-                            })
+                    out_words.extend(
+                        _distribute_tokens_in_segment(s.text, float(s.start), float(s.end))
+                    )
                 pct = round(38.0 + min(54.0, (float(s.end) / max(1.0, dur_ref)) * 54.0), 1)
                 if pct - last_pct >= 1.5:
                     last_pct = pct
