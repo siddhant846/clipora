@@ -10,6 +10,7 @@ from app.config import settings
 from app.services.ai_studio.clip_finder import _get_whisper_model
 from app.services.download_manager import JobRecord, download_manager
 from app.services.platform_detector import detect_platform
+from app.services.srt_cleanup import group_words_into_cues
 from app.services.video_extractor import _friendly_ytdlp_error, get_cached_title
 from app.utils.security import sanitize_filename
 from app.utils.subproc import run_command_capture
@@ -36,37 +37,31 @@ def build_srt_from_words(
     words: List[Dict[str, Any]],
     words_per_cue: int = 2,
     offset: float = 0.0,
+    remove_sdh: bool = True,
+    smart_split: bool = True,
 ) -> str:
-    """Group word-level timestamps into SRT cues of 1, 2, or 3 words per subtitle block."""
-    size = max(1, min(3, int(words_per_cue)))
-    cleaned: List[Dict[str, Any]] = []
-    for w in words:
-        text = str(w.get("word", "")).strip()
-        if not text:
-            continue
-        start = max(0.0, float(w.get("start", 0.0)) - offset)
-        end = max(start + 0.05, float(w.get("end", start + 0.25)) - offset)
-        cleaned.append({"word": text, "start": start, "end": end})
+    """Group word-level timestamps into clean, monotonic, non-overlapping SRT cues.
 
-    if not cleaned:
+    When smart_split is enabled (Cueaxis-style), breaks cues cleanly on natural pauses
+    (>= 0.45s) and sentence endings, removes SDH noise/speaker tags, and repairs overlaps.
+    """
+    cues = group_words_into_cues(
+        words=words,
+        words_per_cue=words_per_cue,
+        offset=offset,
+        pause_break_sec=0.45 if smart_split else 9999.0,
+        remove_sdh=remove_sdh,
+        remove_speaker_tags=remove_sdh,
+    )
+    if not cues:
         return ""
 
-    blocks: List[str] = []
-    cue_idx = 1
-    for i in range(0, len(cleaned), size):
-        chunk = cleaned[i : i + size]
-        start = chunk[0]["start"]
-        end = chunk[-1]["end"]
-        if end <= start:
-            end = start + 0.2
-        text_line = " ".join(item["word"] for item in chunk)
-        blocks.append(
-            f"{cue_idx}\n"
-            f"{format_srt_timestamp(start)} --> {format_srt_timestamp(end)}\n"
-            f"{text_line}"
-        )
-        cue_idx += 1
-
+    blocks = [
+        f"{idx}\n"
+        f"{format_srt_timestamp(cue['start'])} --> {format_srt_timestamp(cue['end'])}\n"
+        f"{cue['text']}"
+        for idx, cue in enumerate(cues, start=1)
+    ]
     return "\n\n".join(blocks) + "\n"
 
 
@@ -307,6 +302,7 @@ async def process_local_subtitle_transcription(
     original_stem: str = "clipora_subtitles",
     model_size: Optional[str] = None,
     language: Optional[str] = None,
+    remove_sdh: bool = True,
 ) -> None:
     try:
         words = await _transcribe_file_to_words(
@@ -323,9 +319,14 @@ async def process_local_subtitle_transcription(
 
     job.status = "processing"
     job.progress = 95.0
-    job.message = f"Formatting SRT ({words_per_cue} word{'s' if words_per_cue > 1 else ''} per cue)..."
+    job.message = f"Cleaning & formatting SRT ({words_per_cue} word{'s' if words_per_cue > 1 else ''} per cue)..."
 
-    srt_content = build_srt_from_words(words, words_per_cue=words_per_cue)
+    srt_content = build_srt_from_words(
+        words,
+        words_per_cue=words_per_cue,
+        remove_sdh=remove_sdh,
+        smart_split=True,
+    )
     out_file = job.work_dir / "subtitles.srt"
     out_file.write_text(srt_content, encoding="utf-8")
 
@@ -344,6 +345,7 @@ async def process_subtitle_extraction(
     title: Optional[str] = None,
     model_size: Optional[str] = None,
     language: Optional[str] = None,
+    remove_sdh: bool = True,
 ) -> None:
     adapter = detect_platform(url)
     job.status = "downloading"
@@ -409,9 +411,14 @@ async def process_subtitle_extraction(
 
     job.status = "processing"
     job.progress = 95.0
-    job.message = f"Formatting SRT ({words_per_cue} word{'s' if words_per_cue > 1 else ''} per cue)..."
+    job.message = f"Cleaning & formatting SRT ({words_per_cue} word{'s' if words_per_cue > 1 else ''} per cue)..."
 
-    srt_content = build_srt_from_words(words, words_per_cue=words_per_cue)
+    srt_content = build_srt_from_words(
+        words,
+        words_per_cue=words_per_cue,
+        remove_sdh=remove_sdh,
+        smart_split=True,
+    )
     out_file = job.work_dir / "subtitles.srt"
     out_file.write_text(srt_content, encoding="utf-8")
 

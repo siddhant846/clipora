@@ -273,3 +273,27 @@ def test_transcribe_endpoint_validation():
     )
     assert bad_ext.status_code == 400
 
+
+def test_cueaxis_style_srt_cleanup_and_overlap_repair():
+    from app.services.srt_cleanup import cue_text_similarity, group_words_into_cues
+
+    assert cue_text_similarity("Hello world", "hello world!") == 1.0
+    assert cue_text_similarity("Subscribe now", "Subscribe now.") >= 0.9
+
+    noisy_words = [
+        {"word": ">>", "start": 0.0, "end": 0.2},
+        {"word": "[music]", "start": 0.1, "end": 0.5},
+        {"word": "Hello", "start": 0.5, "end": 1.0},
+        {"word": "Hello", "start": 0.95, "end": 1.1},  # duplicate hallucination
+        {"word": "world.", "start": 1.0, "end": 1.6},
+        {"word": "Now", "start": 1.5, "end": 2.0},  # overlaps previous end
+        {"word": "next", "start": 2.0, "end": 2.4},
+        {"word": "line", "start": 3.5, "end": 4.0},  # after >0.45s pause
+    ]
+    cues = group_words_into_cues(noisy_words, words_per_cue=3)
+    texts = [c["text"] for c in cues]
+    assert texts == ["Hello world.", "Now next", "line"]
+    # Strictly non-overlapping monotonic timestamps
+    for i in range(len(cues) - 1):
+        assert cues[i]["end"] <= cues[i + 1]["start"]
+

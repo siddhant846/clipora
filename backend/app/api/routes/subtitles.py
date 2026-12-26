@@ -48,6 +48,7 @@ async def transcribe_to_srt(
     words_per_cue: int = Form(2),
     model_size: str = Form("base"),
     language: Optional[str] = Form(None),
+    remove_sdh: bool = Form(True),
     url: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
 ) -> JobCreatedResponse:
@@ -100,7 +101,13 @@ async def transcribe_to_srt(
         download_manager.launch(
             job,
             process_local_subtitle_transcription(
-                job, input_path, words_per_cue, stem, model_size=model_size, language=language
+                job,
+                input_path,
+                words_per_cue,
+                stem,
+                model_size=model_size,
+                language=language,
+                remove_sdh=remove_sdh,
             ),
         )
         return JobCreatedResponse(
@@ -118,7 +125,13 @@ async def transcribe_to_srt(
         download_manager.launch(
             job,
             process_subtitle_extraction(
-                job, clean_url, words_per_cue, None, model_size=model_size, language=language
+                job,
+                clean_url,
+                words_per_cue,
+                None,
+                model_size=model_size,
+                language=language,
+                remove_sdh=remove_sdh,
             ),
         )
         return JobCreatedResponse(

@@ -39,6 +39,7 @@ export function TranscribeModal({
   const [wordsPerCue, setWordsPerCue] = useState<1 | 2 | 3>(2);
   const [modelSize, setModelSize] = useState<'tiny' | 'base' | 'small' | 'medium'>('base');
   const [language, setLanguage] = useState<string>('auto');
+  const [removeSdh, setRemoveSdh] = useState<boolean>(true);
   const [job, setJob] = useState<JobStatusResponse | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -64,6 +65,7 @@ export function TranscribeModal({
         words_per_cue: wordsPerCue,
         model_size: modelSize,
         language,
+        remove_sdh: removeSdh,
       });
       const done = await pollJobUntilDone(job_id, setJob);
       if (done.download_url) {
@@ -243,6 +245,20 @@ export function TranscribeModal({
             })}
           </div>
         </div>
+
+        <label className="flex items-center justify-between gap-3 rounded-xl border border-[#262C38] bg-[#11151D] px-3.5 py-2.5 text-xs text-[#A0A7B5] cursor-pointer">
+          <span>
+            Clean up sound tags &amp; speaker markers{' '}
+            <span className="text-[#A0A7B5]/70">([music], (applause), &gt;&gt;, smart pause splits)</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={removeSdh}
+            onChange={(e) => setRemoveSdh(e.target.checked)}
+            disabled={busy}
+            className="h-4 w-4 shrink-0 accent-[#26D9C3]"
+          />
+        </label>
 
         <button
           type="button"

@@ -120,9 +120,11 @@ export async function startTranscribeJob(payload: {
   words_per_cue: 1 | 2 | 3;
   model_size?: 'tiny' | 'base' | 'small' | 'medium';
   language?: string;
+  remove_sdh?: boolean;
 }): Promise<{ job_id: string }> {
   const form = new FormData();
   form.append('words_per_cue', String(payload.words_per_cue));
+  form.append('remove_sdh', String(payload.remove_sdh ?? true));
   if (payload.model_size) form.append('model_size', payload.model_size);
   if (payload.language && payload.language !== 'auto') form.append('language', payload.language);
   if (payload.file) form.append('file', payload.file);
