@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import wave
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -206,40 +207,67 @@ def _try_extract_platform_subtitles(work_dir: Path, url: str) -> List[Dict[str, 
     return []
 
 
+def _is_ready_16k_mono_wav(path: Path) -> bool:
+    """Return True if path is already 16kHz mono 16-bit PCM WAV (can skip FFmpeg completely)."""
+    if path.suffix.lower() != ".wav":
+        return False
+    try:
+        with wave.open(str(path), "rb") as wf:
+            return (
+                wf.getnchannels() == 1
+                and wf.getframerate() == 16000
+                and wf.getsampwidth() == 2
+                and wf.getcomptype() == "NONE"
+            )
+    except Exception:
+        return False
+
+
 async def _transcribe_file_to_words(
     job: JobRecord,
     media_path: Path,
     model_size: Optional[str] = None,
     language: Optional[str] = None,
+    words_per_cue: int = 2,
 ) -> List[Dict[str, Any]]:
-    wav_path = job.work_dir / "transcribe_audio.wav"
+    already_wav = _is_ready_16k_mono_wav(media_path)
+    wav_path = media_path if already_wav else (job.work_dir / "transcribe_audio.wav")
     job.status = "processing"
-    job.progress = 20.0
-    job.message = "Cleaning & extracting speech audio with FFmpeg..."
 
-    rc, _, err = await run_command_capture(
-        [
-            "ffmpeg", "-y",
-            "-i", str(media_path),
-            "-vn", "-ac", "1", "-ar", "16000",
-            "-af", "highpass=f=80,lowpass=f=7600",
-            "-c:a", "pcm_s16le",
-            "-f", "wav",
-            str(wav_path),
-        ],
-        timeout=180,
-    )
-    if rc != 0 or not wav_path.exists():
-        raise RuntimeError(f"FFmpeg audio prep failed: {err.decode('utf-8', errors='ignore')[-180:]}")
+    if not already_wav:
+        job.progress = 20.0
+        job.message = "Extracting lightweight 16kHz speech audio..."
+        rc, _, err = await run_command_capture(
+            [
+                "ffmpeg", "-y",
+                "-i", str(media_path),
+                "-vn", "-ac", "1", "-ar", "16000",
+                "-af", "highpass=f=80,lowpass=f=7600",
+                "-c:a", "pcm_s16le",
+                "-f", "wav",
+                str(wav_path),
+            ],
+            timeout=180,
+        )
+        if rc != 0 or not wav_path.exists():
+            raise RuntimeError(f"FFmpeg audio prep failed: {err.decode('utf-8', errors='ignore')[-180:]}")
+    else:
+        job.progress = 30.0
+        job.message = "Audio ready — skipping conversion for max speed!"
 
     clean_lang = (language or "").strip().lower() or None
     chosen_model = (model_size or "").strip().lower() or settings.WHISPER_MODEL
     job.progress = 38.0
     job.message = f"Transcribing with Whisper ({chosen_model})..."
 
+    # Skip DTW word-timestamp alignment on tiny (or base with 2-3w cues) for ~40-60% faster CPU speed
+    use_word_timestamps = chosen_model in ("small", "medium") or (
+        chosen_model == "base" and words_per_cue == 1
+    )
+
     def _transcribe_words() -> List[Dict[str, Any]]:
         model = _get_whisper_model(chosen_model)
-        # Fast CPU decoding: greedy for tiny/base (~2.5x faster), narrow beam for small/medium
+        # Greedy decoding for tiny/base (~2.5x faster on CPU), narrow beam for small/medium
         beam = 2 if chosen_model in ("small", "medium") else 1
 
         def _run_pass(use_vad: bool) -> List[Dict[str, Any]]:
@@ -250,10 +278,13 @@ async def _transcribe_file_to_words(
                 "condition_on_previous_text": False,
                 "compression_ratio_threshold": 2.4,
                 "no_speech_threshold": 0.6,
-                "word_timestamps": True,
+                "word_timestamps": use_word_timestamps,
                 "vad_filter": use_vad,
-                "initial_prompt": "Accurate verbatim transcription with proper punctuation and capitalization.",
             }
+            if chosen_model != "tiny":
+                transcribe_kwargs["initial_prompt"] = (
+                    "Accurate verbatim transcription with proper punctuation and capitalization."
+                )
             if use_vad:
                 transcribe_kwargs["vad_parameters"] = {
                     "min_silence_duration_ms": 350,
@@ -266,7 +297,7 @@ async def _transcribe_file_to_words(
             out_words: List[Dict[str, Any]] = []
             last_pct = 38.0
             for s in segs:
-                if s.words:
+                if use_word_timestamps and s.words:
                     for w in s.words:
                         tok = w.word.strip()
                         if tok:
@@ -302,7 +333,8 @@ async def _transcribe_file_to_words(
     try:
         return await asyncio.to_thread(_transcribe_words)
     finally:
-        wav_path.unlink(missing_ok=True)
+        if not already_wav:
+            wav_path.unlink(missing_ok=True)
 
 
 async def process_local_subtitle_transcription(
@@ -320,6 +352,7 @@ async def process_local_subtitle_transcription(
             input_path,
             model_size=model_size,
             language=language,
+            words_per_cue=words_per_cue,
         )
     finally:
         input_path.unlink(missing_ok=True)
@@ -411,6 +444,7 @@ async def process_subtitle_extraction(
                 audio_files[0],
                 model_size=model_size,
                 language=language,
+                words_per_cue=words_per_cue,
             )
         finally:
             for af in audio_files:

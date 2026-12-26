@@ -13,6 +13,7 @@ import {
   startTranscribeJob,
   triggerFileDownload,
 } from '../services/api';
+import { extractFastAudioWav } from '../utils/audioExtract';
 
 interface TranscribeModalProps {
   isOpen: boolean;
@@ -37,7 +38,7 @@ export function TranscribeModal({
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState('');
   const [wordsPerCue, setWordsPerCue] = useState<1 | 2 | 3>(2);
-  const [modelSize, setModelSize] = useState<'tiny' | 'base' | 'small' | 'medium'>('base');
+  const [modelSize, setModelSize] = useState<'tiny' | 'base' | 'small' | 'medium'>('tiny');
   const [language, setLanguage] = useState<string>('auto');
   const [removeSdh, setRemoveSdh] = useState<boolean>(true);
   const [job, setJob] = useState<JobStatusResponse | null>(null);
@@ -59,8 +60,30 @@ export function TranscribeModal({
     });
 
     try {
+      let uploadFile: File | undefined = mode === 'file' ? file || undefined : undefined;
+      if (uploadFile && uploadFile.size > 1.5 * 1024 * 1024) {
+        setJob({
+          job_id: '',
+          status: 'pending',
+          progress: 6,
+          message: 'Extracting lightweight audio in browser for faster upload...',
+        });
+        const prep = await extractFastAudioWav(uploadFile);
+        uploadFile = prep.file;
+        if (prep.extracted) {
+          const fromMb = (prep.originalBytes / (1024 * 1024)).toFixed(1);
+          const toMb = (prep.finalBytes / (1024 * 1024)).toFixed(1);
+          setJob({
+            job_id: '',
+            status: 'pending',
+            progress: 12,
+            message: `Compressed ${fromMb} MB → ${toMb} MB audio. Uploading...`,
+          });
+        }
+      }
+
       const { job_id } = await startTranscribeJob({
-        file: mode === 'file' ? file || undefined : undefined,
+        file: uploadFile,
         url: mode === 'url' ? url.trim() : undefined,
         words_per_cue: wordsPerCue,
         model_size: modelSize,
@@ -211,8 +234,8 @@ export function TranscribeModal({
               disabled={busy}
               className="w-full rounded-xl border border-[#262C38] bg-[#11151D] px-3 py-2 text-xs text-white focus:border-[#7657FF] focus:outline-none"
             >
-              <option value="tiny">Ultra-Fast (tiny)</option>
-              <option value="base">Balanced (base — Recommended)</option>
+              <option value="tiny">Ultra-Fast (tiny — Fastest)</option>
+              <option value="base">Balanced (base)</option>
               <option value="small">High (small — Best Local)</option>
               <option value="medium">Max (medium — Local Only)</option>
             </select>

@@ -347,3 +347,26 @@ def test_autoclip_scoring_and_cover_extraction(tmp_path):
     assert out_cover.exists() and out_cover.stat().st_size > 5000
 
 
+def test_is_ready_16k_mono_wav(tmp_path):
+    import wave
+    from app.services.subtitle_service import _is_ready_16k_mono_wav
+
+    good = tmp_path / "good.wav"
+    with wave.open(str(good), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 1600)
+    assert _is_ready_16k_mono_wav(good) is True
+
+    wrong_rate = tmp_path / "wrong.wav"
+    with wave.open(str(wrong_rate), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(44100)
+        wf.writeframes(b"\x00\x00" * 1600)
+    assert _is_ready_16k_mono_wav(wrong_rate) is False
+    assert _is_ready_16k_mono_wav(tmp_path / "video.mp4") is False
+
+
+
